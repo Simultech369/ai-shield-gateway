@@ -1,10 +1,54 @@
 import assert from "node:assert/strict";
-import http from "node:http";
-import app from "../src/server.mjs";
+import { createApp, encryptSessionMap, decryptSessionMap, resolveSessionKey } from "../src/server.mjs";
+import { BASE_USDC_CONTRACT, DEFAULT_PAYEE } from "../src/middleware/paywall.mjs";
 
 process.env.NODE_ENV = "test";
 process.env.RAPIDAPI_PROXY_SECRET = "test_rapidapi_secret_123";
-process.env.BASE_PAYEE_ADDRESS = "0xEa3A353Fb3fc88DB8F0FA1E6Ea541FEdc9F5F0E7";
+process.env.BASE_PAYEE_ADDRESS = DEFAULT_PAYEE;
+process.env.SESSION_SECRET = "test_session_secret_at_least_32_bytes_long!";
+
+const EXPECTED_PAYEE = "0x487f865212902e176ba60ec0573b87859e59b271";
+assert.equal(DEFAULT_PAYEE, EXPECTED_PAYEE);
+
+const facilitatorCalls = { supported: 0, verify: 0, settle: 0 };
+
+function createMockFacilitator() {
+  return {
+    async getSupported() {
+      facilitatorCalls.supported++;
+      return {
+        kinds: [
+          {
+            x402Version: 2,
+            scheme: "exact",
+            network: "eip155:8453",
+          },
+        ],
+        extensions: [],
+        signers: {},
+      };
+    },
+    async verify(paymentPayload, paymentRequirements) {
+      facilitatorCalls.verify++;
+      const sig = paymentPayload?.payload?.signature;
+      if (sig === "0xvalid_mock_signature") {
+        assert.equal(paymentRequirements.payTo, EXPECTED_PAYEE);
+        assert.equal(paymentRequirements.network, "eip155:8453");
+        return { isValid: true, payer: "0x1111111111111111111111111111111111111111" };
+      }
+      return { isValid: false, invalidReason: "invalid_signature" };
+    },
+    async settle(paymentPayload, paymentRequirements) {
+      facilitatorCalls.settle++;
+      return {
+        success: true,
+        transaction: "0xmock_base_settlement_tx_0001",
+        network: paymentRequirements.network,
+        payer: "0x1111111111111111111111111111111111111111",
+      };
+    },
+  };
+}
 
 let server;
 let baseUrl;
@@ -33,49 +77,118 @@ async function request(method, path, body = null, headers = {}) {
 async function runTests() {
   console.log("=== Running AI Shield Gateway API Tests ===");
 
+  const app = createApp({
+    facilitatorClient: createMockFacilitator(),
+    syncFacilitatorOnStart: true,
+    builderCode: "bc_test_ai_shield",
+  });
+
   server = app.listen(0);
   const port = server.address().port;
   baseUrl = `http://localhost:${port}`;
 
   try {
-    // 1. Health Probe
+    // 1. Health Probe & Root Metadata
     {
       const res = await request("GET", "/health");
       assert.equal(res.status, 200);
       assert.equal(res.data.status, "ok");
       assert.equal(res.data.service, "ai-shield-gateway");
-      console.log("✔ GET /health returns 200 OK");
+
+      const root = await request("GET", "/");
+      assert.equal(root.status, 200);
+      assert.equal(root.data.monetization.x402_base.payee, EXPECTED_PAYEE);
+      assert.equal(root.data.monetization.x402_base.network, "eip155:8453");
+      assert.equal(root.data.monetization.x402_base.builder_code, "bc_test_ai_shield");
+      console.log("✔ GET /health and GET / return 200 OK with wallet #15 metadata");
     }
 
-    // 2. Unauthenticated request triggers HTTP 402 Payment Required
+    // 2. Unauthenticated request triggers official @x402/express v2 HTTP 402 Payment Required
+    let paymentRequiredPayload;
     {
       const res = await request("POST", "/v1/mask", {
         text: "My email is alice@example.com",
       });
       assert.equal(res.status, 402);
-      assert.equal(res.data.status, 402);
-      assert.equal(res.data.error, "Payment Required");
       assert.equal(res.headers["x-accept-currency"], "USDC");
-      assert.equal(res.headers["x-pay-to"], "0xEa3A353Fb3fc88DB8F0FA1E6Ea541FEdc9F5F0E7");
-      assert.equal(res.data.x402.network, "base");
-      console.log("✔ Unauthenticated request returns HTTP 402 Payment Required with x402 headers");
+      assert.equal(res.headers["x-pay-to"], EXPECTED_PAYEE);
+      assert.equal(res.headers["x-base-builder-code"], "bc_test_ai_shield");
+
+      const encodedHeader = res.headers["payment-required"];
+      assert(encodedHeader, "Expected standard x402 v2 PAYMENT-REQUIRED header");
+      paymentRequiredPayload = JSON.parse(Buffer.from(encodedHeader, "base64").toString("utf8"));
+      assert.equal(paymentRequiredPayload.x402Version, 2);
+      assert.equal(paymentRequiredPayload.accepts[0].scheme, "exact");
+      assert.equal(paymentRequiredPayload.accepts[0].network, "eip155:8453");
+      assert.equal(paymentRequiredPayload.accepts[0].payTo, EXPECTED_PAYEE);
+      assert.equal(paymentRequiredPayload.accepts[0].asset.toLowerCase(), BASE_USDC_CONTRACT.toLowerCase());
+      assert.equal(paymentRequiredPayload.accepts[0].amount, "50000");
+      console.log("✔ Unauthenticated request returns official @x402/express v2 402 PAYMENT-REQUIRED challenge");
     }
 
-    // 3. RapidAPI authenticated request masks sensitive data and generates receipt
-    let recoveryToken;
-    let maskedText;
+    // 2b. Official @x402/express v2 PAYMENT-SIGNATURE verification & settlement round-trip
     {
+      const acceptedReq = paymentRequiredPayload.accepts[0];
+      const validPaymentPayload = {
+        x402Version: 2,
+        resource: paymentRequiredPayload.resource,
+        accepted: acceptedReq,
+        payload: {
+          signature: "0xvalid_mock_signature",
+          authorization: {
+            from: "0x1111111111111111111111111111111111111111",
+            to: EXPECTED_PAYEE,
+            value: acceptedReq.amount,
+            validAfter: "0",
+            validBefore: String(Math.floor(Date.now() / 1000) + 60),
+            nonce: "0x" + "11".repeat(32),
+          },
+        },
+      };
+      const encodedSig = Buffer.from(JSON.stringify(validPaymentPayload)).toString("base64");
+
       const res = await request(
         "POST",
         "/v1/mask",
-        {
-          text: "Send $100 to 0x1111111111111111111111111111111111111111 and notify bob@acme.org with key sk-abcdef1234567890123456.",
-        },
-        {
-          "x-rapidapi-proxy-secret": "test_rapidapi_secret_123",
-          "x-rapidapi-user": "test_user_42",
-        }
+        { text: "Contact ops@based.org" },
+        { "payment-signature": encodedSig }
       );
+      assert.equal(res.status, 200);
+      assert.equal(res.data.success, true);
+      assert(res.data.masked_text.includes("{{SURROGATE_EMAIL_1}}"));
+      assert(res.headers["payment-response"], "Expected x402 PAYMENT-RESPONSE settlement header");
+      const settlement = JSON.parse(Buffer.from(res.headers["payment-response"], "base64").toString("utf8"));
+      assert.equal(settlement.success, true);
+      assert.equal(settlement.transaction, "0xmock_base_settlement_tx_0001");
+      assert.equal(facilitatorCalls.verify, 1);
+      assert.equal(facilitatorCalls.settle, 1);
+      console.log("✔ @x402/express v2 PAYMENT-SIGNATURE verifies, settles, and returns PAYMENT-RESPONSE");
+
+      // Invalid signature fails closed with 402 and does not settle
+      const badPayload = { ...validPaymentPayload, payload: { ...validPaymentPayload.payload, signature: "0xbad" } };
+      const badRes = await request(
+        "POST",
+        "/v1/mask",
+        { text: "Contact ops@based.org" },
+        { "payment-signature": Buffer.from(JSON.stringify(badPayload)).toString("base64") }
+      );
+      assert.equal(badRes.status, 402);
+      assert.equal(facilitatorCalls.settle, 1, "Failed verification must never call settle()");
+      console.log("✔ Invalid @x402/express PAYMENT-SIGNATURE fails closed with 402");
+    }
+
+    // 3. RapidAPI authenticated request masks sensitive data and generates authenticated AES-256-GCM token
+    let recoveryToken;
+    {
+      const payload = {
+        text: "Send $100 to 0x1111111111111111111111111111111111111111 and notify bob@acme.org with key sk-abcdef1234567890123456.",
+      };
+      const authHeaders = {
+        "x-rapidapi-proxy-secret": "test_rapidapi_secret_123",
+        "x-rapidapi-user": "test_user_42",
+      };
+      const res = await request("POST", "/v1/mask", payload, authHeaders);
+      const res2 = await request("POST", "/v1/mask", payload, authHeaders);
 
       assert.equal(res.status, 200);
       assert.equal(res.data.success, true);
@@ -83,16 +196,15 @@ async function runTests() {
       assert(res.data.masked_text.includes("{{SURROGATE_EMAIL_1}}"));
       assert(res.data.masked_text.includes("{{SURROGATE_SECRET_KEY_1}}"));
       assert.equal(res.data.entities_masked, 3);
-      assert(res.data.recovery_token);
-      assert(res.data.receipt);
-      assert(res.data.receipt.evidence_sha256);
+      assert(res.data.recovery_token.startsWith("v2."), "Recovery token must use v2 AES-256-GCM format");
+      assert.notEqual(res.data.recovery_token, res2.data.recovery_token, "Random 12-byte IV must produce distinct ciphertexts");
+      assert(res.data.receipt?.evidence_sha256);
 
       recoveryToken = res.data.recovery_token;
-      maskedText = res.data.masked_text;
-      console.log("✔ POST /v1/mask correctly masks PII and emits receipt");
+      console.log("✔ POST /v1/mask masks PII and emits distinct AES-256-GCM v2 recovery tokens");
     }
 
-    // 4. Unmask restores original entities seamlessly
+    // 4. Unmask restores original entities seamlessly and rejects tampered GCM tokens
     {
       const llmCompletion = `Processed transfer for {{SURROGATE_ETH_ADDRESS_1}}. Receipt sent to {{SURROGATE_EMAIL_1}}.`;
       const res = await request(
@@ -112,10 +224,39 @@ async function runTests() {
       assert(res.data.unmasked_text.includes("0x1111111111111111111111111111111111111111"));
       assert(res.data.unmasked_text.includes("bob@acme.org"));
       assert.equal(res.data.entities_restored, 2);
-      console.log("✔ POST /v1/unmask correctly restores original PII values");
+
+      // Tamper ciphertext byte
+      const parts = recoveryToken.split(".");
+      const flippedChar = parts[3][0] === "0" ? "1" : "0";
+      const tamperedCt = `${parts[0]}.${parts[1]}.${parts[2]}.${flippedChar}${parts[3].slice(1)}`;
+      const tamperedRes = await request(
+        "POST",
+        "/v1/unmask",
+        { text: llmCompletion, recovery_token: tamperedCt },
+        { "x-rapidapi-proxy-secret": "test_rapidapi_secret_123" }
+      );
+      assert.equal(tamperedRes.status, 400);
+
+      // Tamper auth tag byte
+      const flippedTag = parts[2][0] === "0" ? "1" : "0";
+      const tamperedTag = `${parts[0]}.${parts[1]}.${flippedTag}${parts[2].slice(1)}.${parts[3]}`;
+      assert.equal(decryptSessionMap(tamperedTag), null);
+
+      // Fail-closed in production without SESSION_SECRET
+      assert.throws(
+        () => resolveSessionKey({ nodeEnv: "production", secret: "" }),
+        /SESSION_SECRET must be set/
+      );
+      // Direct crypto helper round-trip
+      const directMap = new Map([["{{SURROGATE_EMAIL_1}}", "alice@example.com"]]);
+      const tok = encryptSessionMap(directMap, { secret: "explicit_32_byte_unit_test_secret" });
+      assert.equal(decryptSessionMap(tok, { secret: "explicit_32_byte_unit_test_secret" }).get("{{SURROGATE_EMAIL_1}}"), "alice@example.com");
+      assert.equal(decryptSessionMap(tok, { secret: "wrong_32_byte_unit_test_secret_xx" }), null);
+
+      console.log("✔ POST /v1/unmask restores PII and AES-256-GCM rejects tampered tokens & missing prod secret");
     }
 
-    // 5. x402 on-chain payment rail test
+    // 5. Legacy x-payment-tx compatibility rail test
     {
       const res = await request(
         "POST",
@@ -131,7 +272,7 @@ async function runTests() {
       assert.equal(res.status, 200);
       assert.equal(res.data.success, true);
       assert(res.data.masked_text.includes("{{SURROGATE_IP_ADDRESS_1}}"));
-      console.log("✔ POST /v1/mask succeeds via x402 Base payment validation");
+      console.log("✔ POST /v1/mask succeeds via legacy X-Payment-Tx Base payment validation");
     }
 
     // 6. Verify Citations Grounding Verifier
@@ -190,12 +331,10 @@ async function runTests() {
       assert(res.data.choices && res.data.choices.length > 0);
       const content = res.data.choices[0].message.content;
 
-      // Assert complete re-hydration of original values into the assistant response
       assert(content.includes("10.0.0.4"), `Expected 10.0.0.4 in content, got: ${content}`);
       assert(content.includes("alice@cybercorp.com"), `Expected alice@cybercorp.com in content, got: ${content}`);
       assert(!content.includes("{{SURROGATE_"), "Surrogate tokens must not leak in final unmasked response");
 
-      // Assert cryptographic receipt & headers
       assert.equal(res.data.pii_shield.entities_masked, 2);
       assert(res.data.pii_shield.receipt.evidence_sha256);
       assert.equal(res.headers["x-pii-shield-entities-masked"], "2");
@@ -267,12 +406,11 @@ async function runTests() {
       assert.equal(res.data.success, true);
       assert.equal(res.data.posture, "FAIL_HIGH_RISK");
       assert(res.data.issues.length >= 2);
-      assert(res.data.receipt);
-      assert(res.data.receipt.evidence_sha256);
+      assert(res.data.receipt?.evidence_sha256);
       console.log("✔ POST /v1/scan-contract analyzes Solidity code, detects flaws and returns signed receipt");
     }
 
-    console.log("\nALL 10/10 API TEST SUITES PASSED CLEANLY!");
+    console.log("\nALL API, AES-256-GCM & @x402/express v2 TEST SUITES PASSED CLEANLY!");
   } finally {
     server.close();
   }

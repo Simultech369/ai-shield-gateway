@@ -1,17 +1,50 @@
 import crypto from "node:crypto";
+import { paymentMiddleware, x402ResourceServer } from "@x402/express";
+import { HTTPFacilitatorClient } from "@x402/core/server";
+import { ExactEvmScheme } from "@x402/evm/exact/server";
 
-const DEFAULT_PAYEE = "0xEa3A353Fb3fc88DB8F0FA1E6Ea541FEdc9F5F0E7";
-const BASE_USDC_CONTRACT = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
-const DEFAULT_PRICE_USDC = "0.05";
-const DEFAULT_BASE_RPC = process.env.BASE_RPC_URL || "https://mainnet.base.org";
+// Base Mainnet receiving wallet (wallet #15 on basedbot)
+export const DEFAULT_PAYEE = "0x487f865212902e176ba60ec0573b87859e59b271";
+export const BASE_USDC_CONTRACT = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+export const DEFAULT_PRICE_USDC = "0.05";
+export const DEFAULT_X402_NETWORK = "eip155:8453";
+export const DEFAULT_FACILITATOR_URL = "https://x402.org/facilitator";
 
-// Track settled transactions to prevent double-spending
+export const PROTECTED_ROUTES = [
+  { route: "POST /v1/mask", description: "Mask PII and secrets with reversible surrogates" },
+  { route: "POST /v1/unmask", description: "Restore masked PII entities from an encrypted recovery token" },
+  { route: "POST /v1/chat/completions", description: "Drop-in OpenAI privacy proxy with egress masking and ingress unmasking" },
+  { route: "POST /v1/proxy", description: "Privacy-shielded LLM proxy with cryptographic receipt" },
+  { route: "POST /v1/extract", description: "SSRF-protected Web-to-Markdown extractor for AI agents" },
+  { route: "POST /v1/verify-citations", description: "Cryptographic RAG citation grounding verifier" },
+  { route: "POST /v1/scan-contract", description: "Solidity invariant and security linter" },
+];
+
+// Track settled legacy direct-tx hashes to prevent double-spending
 const processedTransactions = new Set();
 
+function safeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function formatUsdPrice(rawPrice) {
+  const cleaned = String(rawPrice ?? DEFAULT_PRICE_USDC).trim();
+  return cleaned.startsWith("$") ? cleaned : `$${cleaned}`;
+}
+
+function chainIdFromNetwork(network) {
+  const parts = String(network || DEFAULT_X402_NETWORK).split(":");
+  return parts.length === 2 ? parts[1] : "8453";
+}
+
 /**
- * Validates on-chain ERC20 USDC transfer or native transfer on Base via RPC.
+ * Validates on-chain ERC-20 USDC transfer on Base via RPC for legacy X-Payment-Tx callers.
  */
-async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc) {
+async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc, rpcUrl) {
   if (!txHash || typeof txHash !== "string" || !txHash.startsWith("0x")) {
     return { valid: false, reason: "Invalid transaction hash format" };
   }
@@ -20,14 +53,14 @@ async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc) {
     return { valid: false, reason: "Transaction hash already consumed (replay prevented)" };
   }
 
-  // Development / test bypass mode
+  // Hermetic test bypass mode for legacy X-Payment-Tx unit tests
   if (process.env.NODE_ENV === "test" && txHash.startsWith("0xtest_valid_")) {
     processedTransactions.add(txHash.toLowerCase());
     return { valid: true, txHash, amountUsdc: minAmountUsdc };
   }
 
   try {
-    const res = await fetch(DEFAULT_BASE_RPC, {
+    const res = await fetch(rpcUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -53,8 +86,7 @@ async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc) {
       return { valid: false, reason: "Transaction reverted on-chain" };
     }
 
-    // Verify logs for ERC-20 Transfer to payeeAddress
-    // Transfer(address,address,uint256) topic: 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef
+    // Transfer(address,address,uint256) topic
     const transferTopic = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
     const normalizedPayee = payeeAddress.toLowerCase().replace("0x", "").padStart(64, "0");
 
@@ -65,9 +97,8 @@ async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc) {
       const isRecipient = log.topics?.[2]?.toLowerCase() === `0x${normalizedPayee}`;
 
       if (isUsdc && isTransfer && isRecipient) {
-        // Base USDC has 6 decimals
         const rawValue = BigInt(log.data);
-        const minRaw = BigInt(Math.floor(parseFloat(minAmountUsdc) * 1_000_000));
+        const minRaw = BigInt(Math.round(parseFloat(minAmountUsdc) * 1_000_000));
         if (rawValue >= minRaw) {
           transferFound = true;
           break;
@@ -87,17 +118,97 @@ async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc) {
 }
 
 /**
+ * Builds the @x402/express RoutesConfig for all protected AI Shield Gateway endpoints.
+ */
+export function createX402RoutesConfig({
+  payee = DEFAULT_PAYEE,
+  priceUsdc = DEFAULT_PRICE_USDC,
+  network = DEFAULT_X402_NETWORK,
+} = {}) {
+  const price = formatUsdPrice(priceUsdc);
+  const routes = {};
+
+  for (const { route, description } of PROTECTED_ROUTES) {
+    routes[route] = {
+      accepts: [
+        {
+          scheme: "exact",
+          price,
+          network,
+          payTo: payee,
+          maxTimeoutSeconds: 60,
+        },
+      ],
+      description,
+      mimeType: "application/json",
+    };
+  }
+
+  return routes;
+}
+
+/**
+ * Builds the @x402/express resource server and payment middleware for Base USDC.
+ */
+export function createX402ExpressMiddleware(options = {}) {
+  const payee = options.payee || process.env.BASE_PAYEE_ADDRESS || DEFAULT_PAYEE;
+  const priceUsdc = options.priceUsdc || process.env.PRICE_USDC || DEFAULT_PRICE_USDC;
+  const network = options.network || process.env.X402_NETWORK || DEFAULT_X402_NETWORK;
+  const facilitatorUrl = options.facilitatorUrl || process.env.X402_FACILITATOR_URL || DEFAULT_FACILITATOR_URL;
+  const facilitatorAuthHeader = options.facilitatorAuthHeader || process.env.X402_FACILITATOR_AUTH_HEADER;
+
+  const facilitatorClient =
+    options.facilitatorClient ||
+    new HTTPFacilitatorClient({
+      url: facilitatorUrl,
+      ...(facilitatorAuthHeader
+        ? {
+            createAuthHeaders: async () => ({
+              verify: { Authorization: facilitatorAuthHeader },
+              settle: { Authorization: facilitatorAuthHeader },
+              supported: { Authorization: facilitatorAuthHeader },
+            }),
+          }
+        : {}),
+    });
+
+  const resourceServer = new x402ResourceServer(facilitatorClient).register(network, new ExactEvmScheme());
+  const routes = createX402RoutesConfig({ payee, priceUsdc, network });
+  const syncFacilitatorOnStart =
+    options.syncFacilitatorOnStart ?? process.env.NODE_ENV !== "test";
+
+  const paywallConfig = {
+    appName: "AI Shield Gateway",
+    testnet: network === "eip155:84532",
+  };
+
+  return paymentMiddleware(routes, resourceServer, paywallConfig, undefined, syncFacilitatorOnStart);
+}
+
+/**
  * Dual-Rail Paywall Middleware:
  * 1. RapidAPI Proxy Secret (Web2 developer channel)
- * 2. Admin Bearer Token (Direct client / enterprise channel)
- * 3. x402 HTTP 402 Protocol on Base (Autonomous AI agent channel)
+ * 2. Admin Bearer Token (Direct enterprise channel)
+ * 3. Official @x402/express Protocol on Base USDC (Autonomous AI agent channel)
+ * 4. Legacy direct on-chain X-Payment-Tx fallback (optional compatibility)
  */
 export function createPaywallMiddleware(options = {}) {
+  const payee = options.payee || process.env.BASE_PAYEE_ADDRESS || DEFAULT_PAYEE;
+  const priceUsdc = options.priceUsdc || process.env.PRICE_USDC || DEFAULT_PRICE_USDC;
+  const network = options.network || process.env.X402_NETWORK || DEFAULT_X402_NETWORK;
+  const baseRpcUrl = options.baseRpcUrl || process.env.BASE_RPC_URL || "https://mainnet.base.org";
+  const builderCode = options.builderCode ?? process.env.BASE_BUILDER_CODE;
+
+  const x402Middleware = createX402ExpressMiddleware({
+    ...options,
+    payee,
+    priceUsdc,
+    network,
+  });
+
   return async function paywall(req, res, next) {
-    const payee = options.payee || process.env.BASE_PAYEE_ADDRESS || DEFAULT_PAYEE;
-    const priceUsdc = options.priceUsdc || process.env.PRICE_USDC || DEFAULT_PRICE_USDC;
-    const rapidApiSecret = options.rapidApiSecret || process.env.RAPIDAPI_PROXY_SECRET;
-    const adminApiKey = options.adminApiKey || process.env.ADMIN_API_KEY;
+    const rapidApiSecret = options.rapidApiSecret ?? process.env.RAPIDAPI_PROXY_SECRET;
+    const adminApiKey = options.adminApiKey ?? process.env.ADMIN_API_KEY;
 
     // 1. Allow health and documentation endpoints freely
     if (req.path === "/health" || req.path === "/openapi.json" || req.path === "/") {
@@ -106,7 +217,7 @@ export function createPaywallMiddleware(options = {}) {
 
     // 2. Check RapidAPI Gateway
     const clientRapidSecret = req.headers["x-rapidapi-proxy-secret"];
-    if (rapidApiSecret && clientRapidSecret === rapidApiSecret) {
+    if (rapidApiSecret && safeEqual(clientRapidSecret, rapidApiSecret)) {
       req.authContext = {
         method: "rapidapi",
         user: req.headers["x-rapidapi-user"] || "rapidapi_consumer",
@@ -119,57 +230,52 @@ export function createPaywallMiddleware(options = {}) {
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith("Bearer ")) {
       const token = authHeader.slice(7).trim();
-      if (adminApiKey && token === adminApiKey) {
+      if (adminApiKey && safeEqual(token, adminApiKey)) {
         req.authContext = { method: "admin_token", user: "admin" };
         return next();
       }
     }
 
-    // 4. Check x402 On-Chain Micropayment Header
+    // 4. Legacy direct on-chain tx hash rail (only when standard x402 header is not supplied)
+    const hasStandardX402Header = Boolean(req.headers["payment-signature"] || req.headers["x-payment"]);
     const paymentTx = req.headers["x-payment-tx"] || req.headers["x-tx-hash"];
-    if (paymentTx) {
-      const verification = await verifyBaseTransaction(paymentTx, payee, priceUsdc);
+    if (paymentTx && !hasStandardX402Header) {
+      const verification = await verifyBaseTransaction(paymentTx, payee, priceUsdc, baseRpcUrl);
       if (verification.valid) {
         req.authContext = {
-          method: "x402_onchain",
+          method: "x402_onchain_legacy",
           txHash: paymentTx,
-          network: "base",
+          network,
           amountUsdc: priceUsdc,
         };
         return next();
-      } else {
-        return res.status(400).json({
-          status: 400,
-          error: "Payment Verification Failed",
-          reason: verification.reason,
-        });
       }
+      return res.status(400).json({
+        status: 400,
+        error: "Payment Verification Failed",
+        reason: verification.reason,
+      });
     }
 
-    // 5. Emit HTTP 402 Payment Required with x402 Protocol headers
+    // 5. Attach discovery metadata headers alongside official @x402/express v2 challenge/settlement
     res.setHeader("X-Accept-Currency", "USDC");
-    res.setHeader("X-Price", priceUsdc);
+    res.setHeader("X-Price", String(priceUsdc));
     res.setHeader("X-Pay-To", payee);
-    res.setHeader("X-Chain-ID", "8453");
+    res.setHeader("X-Chain-ID", chainIdFromNetwork(network));
     res.setHeader("X-Token-Contract", BASE_USDC_CONTRACT);
+    if (builderCode) {
+      res.setHeader("X-Base-Builder-Code", builderCode);
+    }
 
-    return res.status(402).json({
-      status: 402,
-      error: "Payment Required",
-      message: "This endpoint requires an active RapidAPI subscription or an on-chain x402 USDC micropayment on Base.",
-      x402: {
-        version: "1.0.0",
-        network: "base",
-        chain_id: 8453,
-        currency: "USDC",
-        token_contract: BASE_USDC_CONTRACT,
+    return x402Middleware(req, res, (err) => {
+      if (err) return next(err);
+      req.authContext = {
+        method: "x402",
+        network,
         payee,
-        amount: priceUsdc,
-        instruction: `Transfer ${priceUsdc} USDC to ${payee} on Base (Chain ID 8453), then resend your request with header 'X-Payment-Tx: <tx_hash>'.`,
-      },
-      rapidapi: {
-        marketplace_url: "https://rapidapi.com/simultech/api/ai-shield-gateway",
-      },
+        amountUsdc: String(priceUsdc),
+      };
+      return next();
     });
   };
 }

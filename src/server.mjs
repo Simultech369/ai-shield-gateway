@@ -5,75 +5,65 @@ import { PiiSafeInferenceProxy, verifyPiiInferenceProxyReceipt } from "./engine/
 import { CitationGroundingVerifier } from "./engine/citation_grounding_verifier.mjs";
 import { extractUrlToMarkdown } from "./engine/web_extractor.mjs";
 import { scanSolidityCode } from "./engine/solidity_scanner.mjs";
-import { createPaywallMiddleware } from "./middleware/paywall.mjs";
+import { encryptSessionMap, decryptSessionMap, resolveSessionKey } from "./engine/session_crypto.mjs";
+import { createPaywallMiddleware, DEFAULT_PAYEE, DEFAULT_PRICE_USDC, DEFAULT_X402_NETWORK } from "./middleware/paywall.mjs";
 
-const app = express();
-const PORT = process.env.PORT || 3000;
-const piiProxy = new PiiSafeInferenceProxy();
+const VERSION = "1.2.0";
 
-app.use(cors());
-app.use(express.json({ limit: "10mb" }));
+export function createApp(options = {}) {
+  const app = express();
+  const piiProxy = new PiiSafeInferenceProxy();
 
-// In-memory or encrypted token store for recovery tokens
-const SECRET_SALT = process.env.SESSION_SECRET || "simultech_pii_shield_secret_key_32b!";
+  const payee = options.payee || process.env.BASE_PAYEE_ADDRESS || DEFAULT_PAYEE;
+  const priceUsdc = options.priceUsdc || process.env.PRICE_USDC || DEFAULT_PRICE_USDC;
+  const network = options.network || process.env.X402_NETWORK || DEFAULT_X402_NETWORK;
+  const builderCode = options.builderCode ?? process.env.BASE_BUILDER_CODE ?? null;
 
-function encryptSessionMap(tokenMap) {
-  const payload = JSON.stringify(Array.from(tokenMap.entries()));
-  const cipher = crypto.createCipheriv("aes-256-cbc", crypto.createHash("sha256").update(SECRET_SALT).digest(), Buffer.alloc(16, 0));
-  let encrypted = cipher.update(payload, "utf8", "hex");
-  encrypted += cipher.final("hex");
-  return encrypted;
-}
+  app.use(cors());
+  app.use(express.json({ limit: "10mb" }));
 
-function decryptSessionMap(encryptedHex) {
-  try {
-    const decipher = crypto.createDecipheriv("aes-256-cbc", crypto.createHash("sha256").update(SECRET_SALT).digest(), Buffer.alloc(16, 0));
-    let decrypted = decipher.update(encryptedHex, "hex", "utf8");
-    decrypted += decipher.final("utf8");
-    return new Map(JSON.parse(decrypted));
-  } catch {
-    return null;
-  }
-}
-
-// 1. Health Probe
-app.get("/health", (req, res) => {
-  res.json({
-    status: "ok",
-    service: "ai-shield-gateway",
-    version: "1.1.0",
-    uptime_seconds: Math.floor(process.uptime()),
-    timestamp: new Date().toISOString(),
+  // 1. Health Probe
+  app.get("/health", (req, res) => {
+    res.json({
+      status: "ok",
+      service: "ai-shield-gateway",
+      version: VERSION,
+      uptime_seconds: Math.floor(process.uptime()),
+      timestamp: new Date().toISOString(),
+    });
   });
-});
 
-// 2. Root Overview
-app.get("/", (req, res) => {
-  res.json({
-    name: "AI Shield Gateway API",
-    tagline: "Zero-Leak PII Surrogate Shield, Web Extractor & Cryptographic Grounding Verifier",
-    version: "1.1.0",
-    monetization: {
-      rapidapi: "https://rapidapi.com/simultech/api/ai-shield-gateway",
-      x402_base: {
-        payee: process.env.BASE_PAYEE_ADDRESS || "0xEa3A353Fb3fc88DB8F0FA1E6Ea541FEdc9F5F0E7",
-        price_usdc: "0.05",
-        chain: "Base (8453)",
+  // 2. Root Overview
+  app.get("/", (req, res) => {
+    res.json({
+      name: "AI Shield Gateway API",
+      tagline: "Zero-Leak PII Surrogate Shield, Web Extractor & Cryptographic Grounding Verifier",
+      version: VERSION,
+      monetization: {
+        rapidapi: "https://rapidapi.com/simultech/api/ai-shield-gateway",
+        x402_base: {
+          protocol: "x402-v2 (@x402/express)",
+          payee,
+          price_usdc: String(priceUsdc),
+          network,
+          chain: network === "eip155:84532" ? "Base Sepolia (84532)" : "Base (8453)",
+          ...(builderCode ? { builder_code: builderCode } : {}),
+        },
       },
-    },
-    endpoints: {
-      "POST /v1/chat/completions": "Drop-in OpenAI proxy. Egress PII masking, upstream forward, ingress re-hydration with cryptographic receipt",
-      "POST /v1/proxy": "Alias for /v1/chat/completions with flexible provider options (OpenAI, Groq, Ollama)",
-      "POST /v1/mask": "Mask sensitive PII/secrets with reversible surrogates before LLM egress",
-      "POST /v1/unmask": "Re-hydrate original entities in LLM completions via recovery token",
-      "POST /v1/extract": "Clean semantic Web-to-Markdown scraper for AI agents with SSRF protection",
-      "POST /v1/verify-citations": "Verify RAG & LLM quote citations against ground-truth source text",
-    },
+      endpoints: {
+        "POST /v1/chat/completions": "Drop-in OpenAI proxy. Egress PII masking, upstream forward, ingress re-hydration with cryptographic receipt",
+        "POST /v1/proxy": "Alias for /v1/chat/completions with flexible provider options (OpenAI, Groq, Ollama)",
+        "POST /v1/mask": "Mask sensitive PII/secrets with reversible surrogates before LLM egress",
+        "POST /v1/unmask": "Re-hydrate original entities in LLM completions via recovery token",
+        "POST /v1/extract": "Clean semantic Web-to-Markdown scraper for AI agents with SSRF protection",
+        "POST /v1/verify-citations": "Verify RAG & LLM quote citations against ground-truth source text",
+        "POST /v1/scan-contract": "Solidity invariant & security linter",
+      },
+    });
   });
-});
 
-// Attach Paywall Middleware
-app.use(createPaywallMiddleware());
+  // Attach Paywall Middleware
+  app.use(createPaywallMiddleware({ ...options, payee, priceUsdc, network, builderCode }));
 
 // 3. POST /v1/mask - Sanitize text or chat messages
 app.post("/v1/mask", (req, res) => {
@@ -329,12 +319,24 @@ app.post("/v1/scan-contract", (req, res) => {
   }
 });
 
+  return app;
+}
+
+const PORT = process.env.PORT || 3000;
+const isMainModule = Boolean(
+  process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("src/server.mjs")
+);
+const app = createApp({ syncFacilitatorOnStart: isMainModule });
+
 // Start Server
-if (process.argv[1] && process.argv[1].replace(/\\/g, "/").endsWith("src/server.mjs")) {
+if (isMainModule) {
+  // Fail fast in production if SESSION_SECRET is missing or too short
+  resolveSessionKey();
   app.listen(PORT, () => {
     console.log(`[AI-Shield-Gateway] Listening on port ${PORT}`);
-    console.log(`[AI-Shield-Gateway] RapidAPI: enabled | x402 Base USDC: ${process.env.BASE_PAYEE_ADDRESS || "0xEa3A353Fb3fc88DB8F0FA1E6Ea541FEdc9F5F0E7"}`);
+    console.log(`[AI-Shield-Gateway] RapidAPI: enabled | x402 Base USDC (${process.env.X402_NETWORK || DEFAULT_X402_NETWORK}): ${process.env.BASE_PAYEE_ADDRESS || DEFAULT_PAYEE}`);
   });
 }
 
+export { encryptSessionMap, decryptSessionMap, resolveSessionKey };
 export default app;

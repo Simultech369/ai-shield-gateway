@@ -26,7 +26,7 @@ The **AI Shield Gateway** is an automated privacy, security, and verification in
 
 3. **Reversible PII Shield (`POST /v1/mask` & `POST /v1/unmask`):**
    - Bijective surrogate masking (`{{SURROGATE_EMAIL_1}}`, etc.) with co-reference preservation.
-   - Generates AES-256 encrypted recovery tokens for offline or custom pipeline unmasking.
+   - Generates authenticated AES-256-GCM encrypted recovery tokens (random 12-byte IV, HKDF-derived key) for offline or custom pipeline unmasking.
 
 4. **Cryptographic Citation Grounding Verifier (`POST /v1/verify-citations`):**
    - Verifies whether LLM citations exist verbatim in source corpus documents.
@@ -59,17 +59,18 @@ The API operates two parallel payment rails so you capture revenue from both Web
 - Callers pass header: `X-RapidAPI-Proxy-Secret: <secret>` and `X-RapidAPI-User: <user>`.
 - RapidAPI bills users ($19/mo or $0.03/call) and pays out directly to your PayPal or Bank.
 
-### Rail 2: Web3 Autonomous AI Agents (x402 Protocol)
-- If no auth is provided, the API returns:
+### Rail 2: Web3 Autonomous AI Agents (x402 v2 Protocol via `@x402/express`)
+- If no auth is provided, the API returns an x402 v2 `402 Payment Required` challenge (`PAYMENT-REQUIRED` header + discovery headers):
   ```http
   HTTP/1.1 402 Payment Required
+  PAYMENT-REQUIRED: <base64-encoded x402 PaymentRequirements for eip155:8453>
   X-Accept-Currency: USDC
   X-Price: 0.05
-  X-Pay-To: 0xEa3A353Fb3fc88DB8F0FA1E6Ea541FEdc9F5F0E7
+  X-Pay-To: 0x487f865212902e176ba60ec0573b87859e59b271
   X-Chain-ID: 8453
   X-Token-Contract: 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913
   ```
-- Autonomous AI agents (Coinbase AgentKit, LangChain, Eliza) send $0.05 USDC on Base, attach `X-Payment-Tx: <tx_hash>`, and the middleware validates the transfer on-chain and returns the payload instantly.
+- Autonomous AI agents (Coinbase AgentKit, LangChain, Eliza, `@x402/fetch`) sign an exact Base USDC payment payload, attach the `PAYMENT-SIGNATURE` header, and `@x402/express` verifies and settles it through the configured facilitator. Legacy callers can also pass `X-Payment-Tx: <tx_hash>`.
 
 ---
 
@@ -123,8 +124,10 @@ print(res["markdown"]) # Clean markdown, boilerplate stripped, agent-ready!
 1. Connect this repo to Railway or Render.
 2. It detects the `Dockerfile` automatically.
 3. Set environment variables:
-   - `BASE_PAYEE_ADDRESS=0xEa3A353Fb3fc88DB8F0FA1E6Ea541FEdc9F5F0E7`
+   - `BASE_PAYEE_ADDRESS=0x487f865212902e176ba60ec0573b87859e59b271`
+   - `SESSION_SECRET=<generate_32_byte_random_hex>`
    - `RAPIDAPI_PROXY_SECRET=<generate_random_secret>`
+   - `X402_FACILITATOR_URL=<mainnet_facilitator_url>` (plus optional `BASE_BUILDER_CODE`)
 4. Click **Deploy**.
 
 ---
