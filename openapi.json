@@ -301,6 +301,46 @@
           }
         }
       }
+    },
+    "/v1/verify-deposit": {
+      "post": {
+        "summary": "Deterministic EVM ERC-20 Deposit Receipt Verifier",
+        "description": "Fail-closed deposit-processing verifier for EVM ERC-20 receipts (Base & Ethereum USDC/cbBTC canonical contracts, 6/8 decimal normalization, reverted tx blocking, ERC-721 4-topic Transfer spoof blocking, reorged log rejection, confirmation depth, and idempotency-key replay guard).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["expected_recipient", "receipt"],
+                "properties": {
+                  "chain_id": { "type": "string", "example": "8453" },
+                  "asset": { "type": "string", "example": "USDC" },
+                  "expected_token_address": { "type": "string" },
+                  "expected_decimals": { "type": "integer", "minimum": 0, "maximum": 18 },
+                  "expected_recipient": { "type": "string", "example": "0x487f865212902e176ba60ec0573b87859e59b271" },
+                  "min_amount_atomic": { "type": "string", "example": "50000" },
+                  "min_confirmations": { "type": "integer", "example": 12 },
+                  "current_block": { "type": "integer" },
+                  "consumed_idempotency_keys": { "type": "array", "items": { "type": "string" } },
+                  "receipt": { "type": "object" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Deterministic deposit verification verdict, BigInt-formatted credits, failed invariants, and signed SHA-256 receipt"
+          },
+          "400": {
+            "description": "Missing or malformed parameters"
+          },
+          "402": {
+            "description": "Payment Required via RapidAPI or Base USDC x402 protocol"
+          }
+        }
+      }
     }
   }
 }

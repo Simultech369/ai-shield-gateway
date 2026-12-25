@@ -298,6 +298,70 @@ export const PROTECTED_ROUTES = [
       },
     },
   },
+  {
+    route: "POST /v1/verify-deposit",
+    description: "Deterministic fail-closed EVM ERC-20 deposit receipt verifier defending against spoofed token logs, reverted txs, ERC-721 transfer spoofs, reorgs, USDC/cbBTC decimal confusion, and replay credits",
+    discovery: {
+      bodyType: "json",
+      input: {
+        chain_id: "8453",
+        asset: "USDC",
+        expected_recipient: "0x487f865212902e176ba60ec0573b87859e59b271",
+        min_confirmations: 12,
+        current_block: 25000020,
+        receipt: {
+          transactionHash: "0x1111111111111111111111111111111111111111111111111111111111111111",
+          blockNumber: "0x17d7840",
+          status: "0x1",
+          logs: [],
+        },
+      },
+      inputSchema: {
+        type: "object",
+        properties: {
+          chain_id: { type: "string", description: "EVM chain ID (e.g. 8453 for Base Mainnet, 1 for Ethereum)" },
+          asset: { type: "string", description: "Canonical asset symbol (USDC, CBBTC) or custom symbol with expected_token_address + expected_decimals" },
+          expected_token_address: { type: "string", description: "Optional explicit ERC-20 token contract address" },
+          expected_decimals: { type: "number", description: "Optional explicit token decimals (0-18)" },
+          expected_recipient: { type: "string", description: "Expected deposit recipient EVM address" },
+          min_amount_atomic: { type: "string", description: "Optional minimum atomic units required" },
+          min_confirmations: { type: "number", description: "Minimum block confirmations required (default 12)" },
+          current_block: { type: "number", description: "Current finalized head block number for confirmation check" },
+          consumed_idempotency_keys: { type: "array", description: "Previously credited chain:txHash:logIndex keys to reject replays" },
+          receipt: { type: "object", description: "EVM eth_getTransactionReceipt JSON object" },
+        },
+        required: ["expected_recipient", "receipt"],
+      },
+      output: {
+        example: {
+          success: true,
+          verified: true,
+          verdict: "DEPOSIT_VERIFIED",
+          total_amount_atomic: "5000000",
+          total_amount_formatted: "5",
+          credits: [{ log_index: 0, asset: "USDC", decimals: 6, amount_atomic: "5000000", amount_formatted: "5", idempotency_key: "8453:0x1111:0" }],
+          rejected_logs: [],
+          failed_invariants: [],
+          receipt: { schema_version: "dizzy.deposit_verification_receipt.v1", verdict: "DEPOSIT_VERIFIED", evidence_sha256: "<sha256>" },
+        },
+        schema: {
+          type: "object",
+          properties: {
+            success: { type: "boolean" },
+            verified: { type: "boolean" },
+            verdict: { type: "string" },
+            total_amount_atomic: { type: "string" },
+            total_amount_formatted: { type: "string" },
+            credits: { type: "array" },
+            rejected_logs: { type: "array" },
+            failed_invariants: { type: "array" },
+            receipt: { type: "object" },
+          },
+          required: ["success", "verified", "verdict", "total_amount_atomic", "credits", "failed_invariants", "receipt"],
+        },
+      },
+    },
+  },
 ];
 
 // Track settled and in-flight legacy direct-tx hashes to prevent double-spending / concurrent races

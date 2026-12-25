@@ -5,6 +5,7 @@ import { PiiSafeInferenceProxy, verifyPiiInferenceProxyReceipt } from "./engine/
 import { CitationGroundingVerifier } from "./engine/citation_grounding_verifier.mjs";
 import { extractUrlToMarkdown } from "./engine/web_extractor.mjs";
 import { scanSolidityCode } from "./engine/solidity_scanner.mjs";
+import { verifyDepositReceipt } from "./engine/deposit_verifier.mjs";
 import { encryptSessionMap, decryptSessionMap, resolveSessionKey } from "./engine/session_crypto.mjs";
 import {
   createPaywallMiddleware,
@@ -75,7 +76,8 @@ export function createApp(options = {}) {
         "POST /v1/unmask": "Re-hydrate original entities in LLM completions via recovery token",
         "POST /v1/extract": "Clean semantic Web-to-Markdown scraper for AI agents with SSRF protection",
         "POST /v1/verify-citations": "Verify RAG & LLM quote citations against ground-truth source text",
-        "POST /v1/scan-contract": "Solidity invariant & security linter",
+        "POST /v1/scan-contract": "Solidity invariant, deposit-processing & security linter",
+        "POST /v1/verify-deposit": "Deterministic fail-closed EVM ERC-20 deposit receipt verifier (USDC/cbBTC canonical contracts, decimals, reorg, ERC-721 spoof & replay guards)",
       },
     });
   });
@@ -358,6 +360,24 @@ app.post("/v1/scan-contract", (req, res) => {
     return res.json(result);
   } catch (err) {
     return res.status(400).json({ success: false, error: err?.message || "Scan failed" });
+  }
+});
+
+// 9. POST /v1/verify-deposit - Deterministic EVM ERC-20 Deposit Receipt Verifier
+app.post("/v1/verify-deposit", (req, res) => {
+  try {
+    const payload = bodyObject(req);
+    if (!payload.receipt || !payload.expected_recipient) {
+      return res.status(400).json({
+        success: false,
+        error: "Missing required parameters: provide 'expected_recipient' and 'receipt'.",
+      });
+    }
+
+    const result = verifyDepositReceipt(payload);
+    return res.json(result);
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err?.message || "Deposit verification failed" });
   }
 });
 

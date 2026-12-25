@@ -567,6 +567,44 @@ async function runTests() {
       assert.equal(fsProbe.data.result.citations[0].status, "MISSING_TARGET_DOCUMENT");
       assert.equal(fsProbe.data.result.citations[0].verified, false);
       console.log("✔ POST /v1/scan-contract and citation verifier filesystem isolation passed");
+
+      // 11. POST /v1/verify-deposit (EVM Deposit-Processing Guard)
+      const depTx = "0x" + "cd".repeat(32);
+      const depRes = await request(
+        "POST",
+        "/v1/verify-deposit",
+        {
+          chain_id: "8453",
+          asset: "USDC",
+          expected_recipient: EXPECTED_PAYEE,
+          min_confirmations: 12,
+          current_block: 100025,
+          receipt: {
+            transactionHash: depTx,
+            blockNumber: 100000,
+            status: "0x1",
+            logs: [
+              {
+                address: BASE_USDC_CONTRACT,
+                logIndex: 0,
+                removed: false,
+                topics: [
+                  "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+                  "0x0000000000000000000000001111111111111111111111111111111111111111",
+                  "0x000000000000000000000000" + EXPECTED_PAYEE.slice(2).toLowerCase(),
+                ],
+                data: "0x" + (5_000_000n).toString(16).padStart(64, "0"),
+              },
+            ],
+          },
+        },
+        { "x-rapidapi-proxy-secret": "test_rapidapi_secret_123" }
+      );
+      assert.equal(depRes.status, 200);
+      assert.equal(depRes.data.verified, true);
+      assert.equal(depRes.data.verdict, "DEPOSIT_VERIFIED");
+      assert.equal(depRes.data.total_amount_formatted, "5");
+      console.log("✔ POST /v1/verify-deposit verifies canonical Base Mainnet USDC deposits end-to-end");
     }
 
     console.log("\nALL API, AES-256-GCM & @x402/express v2 TEST SUITES PASSED CLEANLY!");

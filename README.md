@@ -35,7 +35,11 @@ The **AI Shield Gateway** is an automated privacy, security, and verification in
    - Catches phantom hallucinations and emits tamper-evident SHA-256 evidence receipts.
 
 5. **Solidity Invariant & Security Scanner (`POST /v1/scan-contract`):**
-   - Static analyzer for Solidity smart contracts detecting `tx.origin`, reentrancy vectors, unchecked transfers, precision loss, and dangerous opcodes with signed SHA-256 receipts.
+   - Static analyzer for Solidity smart contracts detecting `tx.origin`, reentrancy vectors, unchecked transfers, precision loss, dangerous opcodes, and deposit-processing flaws (missing `balanceOf` delta check, unallowlisted deposit token address, hardcoded `1e18` multi-asset USDC/cbBTC decimal scaling, missing deposit replay guard) with signed SHA-256 receipts.
+
+6. **Deterministic EVM Deposit-Processing Verifier (`POST /v1/verify-deposit`):**
+   - Fail-closed ERC-20 deposit receipt guard engineered to stop exchange & bridge deposit-processing exploits (such as spoofed fake-USDC/fake-cbBTC `Transfer` logs, reverted `status: 0x0` receipts, ERC-721 4-topic `Transfer` spoofing, reorged `removed: true` logs, 6-decimal USDC vs 8-decimal cbBTC normalization errors, insufficient confirmations, and duplicate `chain:txHash:logIndex` replay credits).
+   - Emits BigInt-exact normalized credits and tamper-evident SHA-256 verification receipts (`dizzy.deposit_verification_receipt.v1`).
 
 ---
 

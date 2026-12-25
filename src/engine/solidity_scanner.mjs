@@ -71,6 +71,38 @@ const INVARIANT_RULES = [
     description: "Inline assembly bypasses Solidity memory safety and type checking.",
     remediation: "Verify assembly memory safety annotations and ensure proper memory pointer management.",
   },
+  {
+    id: "DEPOSIT_UNVERIFIED_BALANCE_DELTA",
+    severity: "HIGH",
+    title: "Deposit Crediting Without Actual Balance Delta Check",
+    pattern: /function\s+[a-zA-Z0-9_]*deposit[a-zA-Z0-9_]*\s*\([^)]*\)[^{]{0,120}\{(?![^}]{0,800}balanceOf\s*\(\s*address\s*\(\s*this\s*\)\s*\))[^}]{0,600}(?:safeTransferFrom|transferFrom)\s*\([^;]{0,200}\)/gis,
+    description: "Deposit handler pulls ERC-20 tokens via transferFrom without measuring the actual balanceOf(address(this)) delta, risking phantom or fee-on-transfer ledger over-crediting.",
+    remediation: "Record uint256 before = token.balanceOf(address(this)) before transferFrom and credit (token.balanceOf(address(this)) - before).",
+  },
+  {
+    id: "ARBITRARY_TOKEN_DEPOSIT_UNALLOWLISTED",
+    severity: "CRITICAL",
+    title: "Unvalidated Token Address in Deposit Handler",
+    pattern: /function\s+[a-zA-Z0-9_]*deposit[a-zA-Z0-9_]*\s*\([^)]*\b(?:address|IERC20)\s+([a-zA-Z0-9_]*token[a-zA-Z0-9_]*)[^)]*\)[^{]{0,120}\{(?![^}]{0,600}(?:allowedTokens|supportedTokens|isAllowedToken|whitelist|allowlist|tokenRegistry)\s*\[\s*\1\s*\])/gis,
+    description: "Deposit function accepts an arbitrary token parameter without checking an explicit allowlist/registry, enabling spoofed fake-USDC or fake-cbBTC deposit crediting.",
+    remediation: "Strictly require(allowedTokens[token], 'Unsupported token') against canonical token contract addresses before crediting balances.",
+  },
+  {
+    id: "HARDCODED_18_DECIMALS_MULTI_ASSET",
+    severity: "HIGH",
+    title: "Hardcoded 18-Decimal Scaling on Multi-Asset Token Math",
+    pattern: /\b(?:usdc|usdt|cbbtc|wbtc)\w*[^;\n]{0,120}(?:1e18|10\s*\*\*\s*18|1000000000000000000)\b|(?:1e18|10\s*\*\*\s*18|1000000000000000000)[^;\n]{0,120}\b(?:usdc|usdt|cbbtc|wbtc)\w*/gi,
+    description: "Hardcoded 18-decimal constant combined with non-18-decimal assets (USDC=6, cbBTC/WBTC=8) can cause 10^10x-10^12x accounting mis-crediting.",
+    remediation: "Normalize amounts using the token's canonical decimals (6 for USDC, 8 for cbBTC) rather than assuming 1e18.",
+  },
+  {
+    id: "DEPOSIT_CREDIT_MISSING_REPLAY_GUARD",
+    severity: "CRITICAL",
+    title: "Deposit Credit / Finalization Missing Consumed-ID Replay Guard",
+    pattern: /function\s+[a-zA-Z0-9_]*(?:credit|finalize|process)[a-zA-Z0-9_]*Deposit[a-zA-Z0-9_]*\s*\([^)]*\b(?:bytes32|uint256|string)\s+([a-zA-Z0-9_]*(?:txHash|depositId|nonce|id)[a-zA-Z0-9_]*)[^)]*\)[^{]{0,120}\{(?![^}]{0,800}\[\s*\1\s*\])/gis,
+    description: "Deposit crediting function accepts a txHash/depositId/nonce without checking or marking it consumed in storage, risking repeated crediting of the same deposit.",
+    remediation: "Check require(!processedDeposits[depositId], 'Already credited') and set processedDeposits[depositId] = true before mutating balances.",
+  },
 ];
 
 export function scanSolidityCode(sourceCode, options = {}) {

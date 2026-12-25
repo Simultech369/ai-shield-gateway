@@ -58,4 +58,32 @@ assert.equal(secureRes.security_score, 100);
 assert.equal(secureRes.posture, "PASSED");
 console.log("✔ Clean contract awarded 100/100 score and PASSED posture");
 
+// 3. Deposit-processing & multi-decimal USDC/cbBTC vulnerability detection
+const vulnerableDepositCode = `
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+contract VulnerableExchangeDeposit {
+    mapping(address => uint256) public balances;
+
+    function depositToken(address token, uint256 amount) external {
+        IERC20(token).transferFrom(msg.sender, address(this), amount);
+        balances[msg.sender] += amount;
+    }
+
+    function creditDeposit(bytes32 depositId, address user, uint256 usdcAmount) external {
+        uint256 scaled = usdcAmount * 1e18;
+        balances[user] += scaled;
+    }
+}
+`;
+const depRes = scanSolidityCode(vulnerableDepositCode);
+assert.equal(depRes.success, true);
+assert.equal(depRes.posture, "FAIL_HIGH_RISK");
+assert(depRes.issues.some((i) => i.rule_id === "DEPOSIT_UNVERIFIED_BALANCE_DELTA"));
+assert(depRes.issues.some((i) => i.rule_id === "ARBITRARY_TOKEN_DEPOSIT_UNALLOWLISTED"));
+assert(depRes.issues.some((i) => i.rule_id === "HARDCODED_18_DECIMALS_MULTI_ASSET"));
+assert(depRes.issues.some((i) => i.rule_id === "DEPOSIT_CREDIT_MISSING_REPLAY_GUARD"));
+console.log("✔ Detected deposit-processing and multi-decimal USDC/cbBTC invariant flaws");
+
 console.log("ALL SOLIDITY SCANNER TESTS PASSED CLEANLY!");
