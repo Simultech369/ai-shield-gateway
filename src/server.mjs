@@ -10,6 +10,15 @@ import { createPaywallMiddleware, DEFAULT_PAYEE, DEFAULT_PRICE_USDC, DEFAULT_X40
 
 const VERSION = "1.2.0";
 
+const UPSTREAM_PROVIDER_URLS = Object.freeze({
+  openai: "https://api.openai.com/v1/chat/completions",
+  groq: "https://api.groq.com/openai/v1/chat/completions",
+});
+
+function bodyObject(req) {
+  return req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+}
+
 export function createApp(options = {}) {
   const app = express();
   const piiProxy = new PiiSafeInferenceProxy();
@@ -20,7 +29,7 @@ export function createApp(options = {}) {
   const builderCode = options.builderCode ?? process.env.BASE_BUILDER_CODE ?? null;
 
   app.use(cors());
-  app.use(express.json({ limit: "10mb" }));
+  app.use(express.json({ limit: "1mb" }));
 
   // 1. Health Probe
   app.get("/health", (req, res) => {
@@ -67,197 +76,217 @@ export function createApp(options = {}) {
 
 // 3. POST /v1/mask - Sanitize text or chat messages
 app.post("/v1/mask", (req, res) => {
-  const { text, messages } = req.body;
+  try {
+    const { text, messages } = bodyObject(req);
 
-  if (!text && !messages) {
-    return res.status(400).json({
-      error: "Missing required parameter: provide either 'text' (string) or 'messages' (array).",
+    if (!text && !messages) {
+      return res.status(400).json({
+        error: "Missing required parameter: provide either 'text' (string) or 'messages' (array).",
+      });
+    }
+
+    const { maskedInput, session } = piiProxy.maskPrompt(text || messages);
+    const recoveryToken = encryptSessionMap(session.tokenToOriginal);
+
+    const receipt = piiProxy.generateReceipt({
+      session,
+      maskedInput,
+      unmaskedResponse: "(pending_completion)",
     });
-  }
 
-  const { maskedInput, session } = piiProxy.maskPrompt(text || messages);
-  const recoveryToken = encryptSessionMap(session.tokenToOriginal);
+    if (typeof text === "string") {
+      return res.json({
+        success: true,
+        masked_text: maskedInput,
+        recovery_token: recoveryToken,
+        entities_masked: session.totalEntitiesMasked,
+        breakdown: session.categoryCounts,
+        receipt,
+      });
+    }
 
-  const receipt = piiProxy.generateReceipt({
-    session,
-    maskedInput,
-    unmaskedResponse: "(pending_completion)",
-  });
-
-  if (typeof text === "string") {
     return res.json({
       success: true,
-      masked_text: maskedInput,
+      masked_messages: maskedInput,
       recovery_token: recoveryToken,
       entities_masked: session.totalEntitiesMasked,
       breakdown: session.categoryCounts,
       receipt,
     });
+  } catch (err) {
+    return res.status(500).json({ error: "Masking failed." });
   }
-
-  return res.json({
-    success: true,
-    masked_messages: maskedInput,
-    recovery_token: recoveryToken,
-    entities_masked: session.totalEntitiesMasked,
-    breakdown: session.categoryCounts,
-    receipt,
-  });
 });
 
 // 4. POST /v1/unmask - Restore original PII into completion
 app.post("/v1/unmask", (req, res) => {
-  const { text, recovery_token } = req.body;
+  try {
+    const { text, recovery_token } = bodyObject(req);
 
-  if (!text || typeof text !== "string") {
-    return res.status(400).json({ error: "Missing required 'text' string to unmask." });
-  }
-
-  if (!recovery_token || typeof recovery_token !== "string") {
-    return res.status(400).json({ error: "Missing required 'recovery_token'." });
-  }
-
-  const tokenToOriginal = decryptSessionMap(recovery_token);
-  if (!tokenToOriginal) {
-    return res.status(400).json({ error: "Invalid or corrupted recovery_token." });
-  }
-
-  let unmasked = text;
-  let restoredCount = 0;
-  for (const [token, original] of tokenToOriginal.entries()) {
-    if (unmasked.includes(token)) {
-      unmasked = unmasked.split(token).join(original);
-      restoredCount++;
+    if (!text || typeof text !== "string") {
+      return res.status(400).json({ error: "Missing required 'text' string to unmask." });
     }
-  }
 
-  return res.json({
-    success: true,
-    unmasked_text: unmasked,
-    entities_restored: restoredCount,
-  });
+    if (!recovery_token || typeof recovery_token !== "string") {
+      return res.status(400).json({ error: "Missing required 'recovery_token'." });
+    }
+
+    const tokenToOriginal = decryptSessionMap(recovery_token);
+    if (!tokenToOriginal) {
+      return res.status(400).json({ error: "Invalid or corrupted recovery_token." });
+    }
+
+    let unmasked = text;
+    let restoredCount = 0;
+    for (const [token, original] of tokenToOriginal.entries()) {
+      if (unmasked.includes(token)) {
+        unmasked = unmasked.split(token).join(original);
+        restoredCount++;
+      }
+    }
+
+    return res.json({
+      success: true,
+      unmasked_text: unmasked,
+      entities_restored: restoredCount,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: "Unmasking failed." });
+  }
 });
 
 // 5. POST /v1/chat/completions & POST /v1/proxy - Drop-in LLM Privacy Proxy
 async function handleChatProxy(req, res) {
-  const { messages, prompt, model, provider, provider_url, mock_completion, temperature, max_tokens } = req.body;
+  try {
+    const { messages, prompt, model, provider, provider_url, mock_completion, temperature, max_tokens } = bodyObject(req);
 
-  if (!messages && !prompt) {
-    return res.status(400).json({
-      error: "Missing required parameter: provide 'messages' array or 'prompt' string.",
-    });
-  }
-
-  // 1. Mask outbound input
-  const inputToMask = messages || prompt;
-  const { maskedInput, session } = piiProxy.maskPrompt(inputToMask);
-
-  let rawUpstreamCompletion = "";
-  let upstreamModel = model || "gpt-4o";
-
-  // 2. Handle Mock / Test Mode
-  if (mock_completion) {
-    rawUpstreamCompletion = typeof mock_completion === "object"
-      ? (mock_completion.content || JSON.stringify(mock_completion))
-      : String(mock_completion);
-  } else if (process.env.NODE_ENV === "test" && !process.env.OPENAI_API_KEY) {
-    // Hermetic fallback during unit tests
-    rawUpstreamCompletion = `Acknowledged. Received masked payload with ${session.totalEntitiesMasked} surrogates.`;
-  } else {
-    // 3. Dispatch to Upstream Provider
-    const targetUrl = provider_url || (
-      provider === "groq"
-        ? "https://api.groq.com/openai/v1/chat/completions"
-        : "https://api.openai.com/v1/chat/completions"
-    );
-
-    const downstreamKey = req.headers["x-downstream-api-key"] ||
-      (req.headers.authorization && !req.headers.authorization.includes("test_admin")
-        ? req.headers.authorization.replace(/^Bearer\s+/i, "")
-        : process.env.OPENAI_API_KEY);
-
-    if (!downstreamKey) {
-      return res.status(401).json({
-        error: "Missing downstream LLM API key. Pass 'X-Downstream-Api-Key: <key>' or 'Authorization: Bearer <key>'.",
+    if (!messages && !prompt) {
+      return res.status(400).json({
+        error: "Missing required parameter: provide 'messages' array or 'prompt' string.",
       });
     }
 
-    try {
-      const upstreamPayload = {
-        model: upstreamModel,
-        messages: Array.isArray(maskedInput) ? maskedInput : [{ role: "user", content: maskedInput }],
-        ...(temperature !== undefined ? { temperature } : {}),
-        ...(max_tokens !== undefined ? { max_tokens } : {}),
-      };
-
-      const upstreamRes = await fetch(targetUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${downstreamKey}`,
-        },
-        body: JSON.stringify(upstreamPayload),
+    if (provider_url !== undefined) {
+      return res.status(400).json({
+        error: "Custom 'provider_url' is disabled for SSRF protection. Use an allowlisted 'provider' ('openai' or 'groq').",
       });
+    }
 
-      if (!upstreamRes.ok) {
-        const errorText = await upstreamRes.text();
-        return res.status(upstreamRes.status).json({
-          error: "Upstream LLM Provider Error",
-          upstream_status: upstreamRes.status,
-          upstream_body: errorText,
+    const providerKey = typeof provider === "string" ? provider.trim().toLowerCase() : "openai";
+    const targetUrl = UPSTREAM_PROVIDER_URLS[providerKey];
+    if (!targetUrl) {
+      return res.status(400).json({
+        error: `Unsupported provider '${provider}'. Allowed providers: ${Object.keys(UPSTREAM_PROVIDER_URLS).join(", ")}.`,
+      });
+    }
+
+    // 1. Mask outbound input
+    const inputToMask = messages || prompt;
+    const { maskedInput, session } = piiProxy.maskPrompt(inputToMask);
+
+    let rawUpstreamCompletion = "";
+    let upstreamModel = model || "gpt-4o";
+
+    // 2. Handle Mock / Test Mode
+    if (mock_completion) {
+      rawUpstreamCompletion = typeof mock_completion === "object"
+        ? (mock_completion.content || JSON.stringify(mock_completion))
+        : String(mock_completion);
+    } else if (process.env.NODE_ENV === "test" && !process.env.OPENAI_API_KEY) {
+      // Hermetic fallback during unit tests
+      rawUpstreamCompletion = `Acknowledged. Received masked payload with ${session.totalEntitiesMasked} surrogates.`;
+    } else {
+      // 3. Dispatch to Allowlisted Upstream Provider
+      // Never forward the gateway's Authorization Bearer header upstream (prevents ADMIN_API_KEY leakage).
+      const downstreamKey = req.headers["x-downstream-api-key"] || process.env.OPENAI_API_KEY;
+
+      if (!downstreamKey) {
+        return res.status(401).json({
+          error: "Missing downstream LLM API key. Pass 'X-Downstream-Api-Key: <key>'.",
         });
       }
 
-      const upstreamData = await upstreamRes.json();
-      rawUpstreamCompletion = upstreamData.choices?.[0]?.message?.content || "";
-    } catch (err) {
-      return res.status(502).json({
-        error: `Upstream gateway error: ${err.message}`,
-      });
+      try {
+        const upstreamPayload = {
+          model: upstreamModel,
+          messages: Array.isArray(maskedInput) ? maskedInput : [{ role: "user", content: maskedInput }],
+          ...(temperature !== undefined ? { temperature } : {}),
+          ...(max_tokens !== undefined ? { max_tokens } : {}),
+        };
+
+        const upstreamRes = await fetch(targetUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${downstreamKey}`,
+          },
+          body: JSON.stringify(upstreamPayload),
+        });
+
+        if (!upstreamRes.ok) {
+          // Do not reflect raw upstream response bodies to callers
+          await upstreamRes.text().catch(() => "");
+          return res.status(upstreamRes.status >= 400 && upstreamRes.status < 600 ? upstreamRes.status : 502).json({
+            error: "Upstream LLM Provider Error",
+            upstream_status: upstreamRes.status,
+          });
+        }
+
+        const upstreamData = await upstreamRes.json();
+        rawUpstreamCompletion = upstreamData.choices?.[0]?.message?.content || "";
+      } catch (err) {
+        return res.status(502).json({
+          error: `Upstream gateway error: ${err.message}`,
+        });
+      }
+    }
+
+    // 4. Ingress Re-hydration
+    const unmaskedCompletion = piiProxy.unmaskResponse(rawUpstreamCompletion, session);
+
+    // 5. Sealed Receipt Generation
+    const receipt = piiProxy.generateReceipt({
+      session,
+      maskedInput,
+      unmaskedResponse: unmaskedCompletion,
+      provider: providerKey,
+    });
+
+    res.setHeader("X-PII-Shield-Entities-Masked", session.totalEntitiesMasked);
+    res.setHeader("X-PII-Shield-Receipt-Hash", receipt.evidence_sha256);
+
+    // Format standard OpenAI chat completion response
+    return res.json({
+      id: `chatcmpl-pii-${crypto.randomUUID().slice(0, 8)}`,
+      object: "chat.completion",
+      created: Math.floor(Date.now() / 1000),
+      model: upstreamModel,
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: unmaskedCompletion,
+          },
+          finish_reason: "stop",
+        },
+      ],
+      usage: {
+        prompt_tokens: Math.ceil(JSON.stringify(maskedInput).length / 4),
+        completion_tokens: Math.ceil(unmaskedCompletion.length / 4),
+        total_tokens: Math.ceil((JSON.stringify(maskedInput).length + unmaskedCompletion.length) / 4),
+      },
+      pii_shield: {
+        entities_masked: session.totalEntitiesMasked,
+        breakdown: session.categoryCounts,
+        receipt,
+      },
+    });
+  } catch (err) {
+    if (!res.headersSent) {
+      return res.status(500).json({ error: "Chat proxy execution failed." });
     }
   }
-
-  // 4. Ingress Re-hydration
-  const unmaskedCompletion = piiProxy.unmaskResponse(rawUpstreamCompletion, session);
-
-  // 5. Sealed Receipt Generation
-  const receipt = piiProxy.generateReceipt({
-    session,
-    maskedInput,
-    unmaskedResponse: unmaskedCompletion,
-    provider: provider || "openai",
-  });
-
-  res.setHeader("X-PII-Shield-Entities-Masked", session.totalEntitiesMasked);
-  res.setHeader("X-PII-Shield-Receipt-Hash", receipt.evidence_sha256);
-
-  // Format standard OpenAI chat completion response
-  return res.json({
-    id: `chatcmpl-pii-${crypto.randomUUID().slice(0, 8)}`,
-    object: "chat.completion",
-    created: Math.floor(Date.now() / 1000),
-    model: upstreamModel,
-    choices: [
-      {
-        index: 0,
-        message: {
-          role: "assistant",
-          content: unmaskedCompletion,
-        },
-        finish_reason: "stop",
-      },
-    ],
-    usage: {
-      prompt_tokens: Math.ceil(JSON.stringify(maskedInput).length / 4),
-      completion_tokens: Math.ceil(unmaskedCompletion.length / 4),
-      total_tokens: Math.ceil((JSON.stringify(maskedInput).length + unmaskedCompletion.length) / 4),
-    },
-    pii_shield: {
-      entities_masked: session.totalEntitiesMasked,
-      breakdown: session.categoryCounts,
-      receipt,
-    },
-  });
 }
 
 app.post("/v1/chat/completions", handleChatProxy);
@@ -265,59 +294,72 @@ app.post("/v1/proxy", handleChatProxy);
 
 // 6. POST /v1/extract - AI Agent Web-to-Markdown Scraper
 app.post("/v1/extract", async (req, res) => {
-  const { url, options } = req.body;
-
-  if (!url || typeof url !== "string") {
-    return res.status(400).json({ error: "Missing required 'url' parameter string." });
-  }
-
   try {
-    const result = await extractUrlToMarkdown(url, options || {});
+    const { url, options: extractOptions } = bodyObject(req);
+
+    if (!url || typeof url !== "string") {
+      return res.status(400).json({ error: "Missing required 'url' parameter string." });
+    }
+
+    const result = await extractUrlToMarkdown(url, extractOptions && typeof extractOptions === "object" ? extractOptions : {});
     return res.json({
       success: true,
       ...result,
     });
   } catch (err) {
-    const isSsrf = err.message.includes("SSRF Blocked");
+    const isSsrf = typeof err?.message === "string" && err.message.includes("SSRF Blocked");
     return res.status(isSsrf ? 403 : 502).json({
       success: false,
-      error: err.message,
+      error: err?.message || "Extraction failed",
     });
   }
 });
 
 // 7. POST /v1/verify-citations - RAG Citation Grounding Verifier
 app.post("/v1/verify-citations", (req, res) => {
-  const { claim_id, citations, context_packets, options } = req.body;
+  try {
+    const { claim_id, citations, context_packets, options: verifyOptions } = bodyObject(req);
 
-  if (!citations && !options?.unverifiedExplanation) {
-    return res.status(400).json({ error: "Missing required 'citations' array." });
+    if (!citations && !verifyOptions?.unverifiedExplanation) {
+      return res.status(400).json({ error: "Missing required 'citations' array." });
+    }
+
+    const verifier = new CitationGroundingVerifier();
+    const result = verifier.verifyCitations(claim_id, citations || [], context_packets || {}, verifyOptions || {});
+
+    return res.json({
+      success: true,
+      result,
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err?.message || "Verification failed" });
   }
-
-  const verifier = new CitationGroundingVerifier();
-  const result = verifier.verifyCitations(claim_id, citations || [], context_packets || {}, options || {});
-
-  return res.json({
-    success: true,
-    result,
-  });
 });
 
 // 8. POST /v1/scan-contract - Solidity Invariant & Security Linter
 app.post("/v1/scan-contract", (req, res) => {
-  const { code, options } = req.body;
-
-  if (!code || typeof code !== "string") {
-    return res.status(400).json({ error: "Missing required 'code' parameter string containing Solidity code." });
-  }
-
   try {
-    const result = scanSolidityCode(code, options || {});
+    const { code, options: scanOptions } = bodyObject(req);
+
+    if (!code || typeof code !== "string") {
+      return res.status(400).json({ error: "Missing required 'code' parameter string containing Solidity code." });
+    }
+
+    const result = scanSolidityCode(code, scanOptions || {});
     return res.json(result);
   } catch (err) {
-    return res.status(400).json({ success: false, error: err.message });
+    return res.status(400).json({ success: false, error: err?.message || "Scan failed" });
   }
 });
+
+  // Structured JSON error handler for malformed JSON / payload limits
+  app.use((err, req, res, _next) => {
+    if (res.headersSent) return;
+    const status = err?.status || err?.statusCode || 500;
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      error: status === 413 ? "Request payload too large" : status === 400 ? "Malformed JSON request body" : "Internal server error",
+    });
+  });
 
   return app;
 }

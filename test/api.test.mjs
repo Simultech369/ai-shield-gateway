@@ -242,10 +242,14 @@ async function runTests() {
       const tamperedTag = `${parts[0]}.${parts[1]}.${flippedTag}${parts[2].slice(1)}.${parts[3]}`;
       assert.equal(decryptSessionMap(tamperedTag), null);
 
-      // Fail-closed in production without SESSION_SECRET
+      // Fail-closed in production without SESSION_SECRET or with placeholder secret
       assert.throws(
         () => resolveSessionKey({ nodeEnv: "production", secret: "" }),
         /SESSION_SECRET must be set/
+      );
+      assert.throws(
+        () => resolveSessionKey({ nodeEnv: "production", secret: "replace_with_32_byte_random_hex_secret" }),
+        /placeholder/i
       );
       // Direct crypto helper round-trip
       const directMap = new Map([["{{SURROGATE_EMAIL_1}}", "alice@example.com"]]);
@@ -253,26 +257,54 @@ async function runTests() {
       assert.equal(decryptSessionMap(tok, { secret: "explicit_32_byte_unit_test_secret" }).get("{{SURROGATE_EMAIL_1}}"), "alice@example.com");
       assert.equal(decryptSessionMap(tok, { secret: "wrong_32_byte_unit_test_secret_xx" }), null);
 
-      console.log("✔ POST /v1/unmask restores PII and AES-256-GCM rejects tampered tokens & missing prod secret");
+      console.log("✔ POST /v1/unmask restores PII and AES-256-GCM rejects tampered tokens & missing/placeholder prod secret");
     }
 
-    // 5. Legacy x-payment-tx compatibility rail test
+    // 5. Legacy x-payment-tx rail is disabled by default; only works when explicitly enabled
     {
-      const res = await request(
+      const blockedByDefault = await request(
         "POST",
         "/v1/mask",
-        {
-          text: "Secret server at 192.168.1.50 with path C:\\Users\\Alice\\keys.txt",
-        },
-        {
-          "x-payment-tx": "0xtest_valid_sample_hash_9876",
-        }
+        { text: "192.168.1.50" },
+        { "x-payment-tx": "0xtest_valid_disabled_default" }
       );
+      assert.equal(blockedByDefault.status, 402, "Legacy X-Payment-Tx rail must be disabled by default");
 
-      assert.equal(res.status, 200);
-      assert.equal(res.data.success, true);
-      assert(res.data.masked_text.includes("{{SURROGATE_IP_ADDRESS_1}}"));
-      console.log("✔ POST /v1/mask succeeds via legacy X-Payment-Tx Base payment validation");
+      const legacyApp = createApp({
+        facilitatorClient: createMockFacilitator(),
+        syncFacilitatorOnStart: true,
+        enableLegacyTxRail: true,
+      });
+      const legacyServer = legacyApp.listen(0);
+      try {
+        const legacyPort = legacyServer.address().port;
+        const legacyRes = await fetch(`http://localhost:${legacyPort}/v1/mask`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-payment-tx": "0xtest_valid_sample_hash_9876",
+          },
+          body: JSON.stringify({ text: "Secret server at 192.168.1.50 with path C:\\Users\\Alice\\keys.txt" }),
+        });
+        assert.equal(legacyRes.status, 200);
+        const legacyData = await legacyRes.json();
+        assert.equal(legacyData.success, true);
+        assert(legacyData.masked_text.includes("{{SURROGATE_IP_ADDRESS_1}}"));
+
+        // Replaying the same tx hash must fail
+        const replayRes = await fetch(`http://localhost:${legacyPort}/v1/mask`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-payment-tx": "0xtest_valid_sample_hash_9876",
+          },
+          body: JSON.stringify({ text: "replay attempt" }),
+        });
+        assert.equal(replayRes.status, 400);
+      } finally {
+        legacyServer.close();
+      }
+      console.log("✔ Legacy X-Payment-Tx rail is disabled by default and prevents replay when explicitly opted in");
     }
 
     // 6. Verify Citations Grounding Verifier
@@ -341,7 +373,7 @@ async function runTests() {
       console.log("✔ POST /v1/chat/completions masks on egress and re-hydrates on ingress with sealed receipt");
     }
 
-    // 8. POST /v1/proxy (Alias endpoint)
+    // 8. POST /v1/proxy (Alias endpoint) + security regressions (provider_url SSRF, multimodal masking, ReDoS, admin key isolation)
     {
       const res = await request(
         "POST",
@@ -351,13 +383,75 @@ async function runTests() {
           mock_completion: "Transfer confirmed to {{SURROGATE_ETH_ADDRESS_1}}.",
         },
         {
-          "x-payment-tx": "0xtest_valid_sample_hash_9877",
+          "x-rapidapi-proxy-secret": "test_rapidapi_secret_123",
         }
       );
 
       assert.equal(res.status, 200);
       assert(res.data.choices[0].message.content.includes("0x2222222222222222222222222222222222222222"));
-      console.log("✔ POST /v1/proxy functions seamlessly as an alias over x402 Base payment rail");
+
+      // Custom provider_url must be rejected (prevents SSRF)
+      const ssrfProxy = await request(
+        "POST",
+        "/v1/chat/completions",
+        {
+          messages: [{ role: "user", content: "hi" }],
+          provider_url: "http://127.0.0.1:9999/latest/meta-data/",
+        },
+        { "x-rapidapi-proxy-secret": "test_rapidapi_secret_123" }
+      );
+      assert.equal(ssrfProxy.status, 400);
+      assert.match(ssrfProxy.data.error, /provider_url/i);
+
+      // Multimodal OpenAI array content parts must be masked too
+      const multiRes = await request(
+        "POST",
+        "/v1/mask",
+        {
+          messages: [
+            { role: "user", content: [{ type: "text", text: "Reach me at carol@based.org" }] },
+          ],
+        },
+        { "x-rapidapi-proxy-secret": "test_rapidapi_secret_123" }
+      );
+      assert.equal(multiRes.status, 200);
+      assert.equal(multiRes.data.entities_masked, 1);
+      assert(multiRes.data.masked_messages[0].content[0].text.includes("{{SURROGATE_EMAIL_1}}"));
+
+      // Admin Bearer token must NEVER be forwarded as downstream LLM key
+      const prevAdmin = process.env.ADMIN_API_KEY;
+      const prevOpenAi = process.env.OPENAI_API_KEY;
+      const prevEnv = process.env.NODE_ENV;
+      process.env.ADMIN_API_KEY = "real_admin_secret_token_xyz";
+      delete process.env.OPENAI_API_KEY;
+      process.env.NODE_ENV = "development";
+      try {
+        const noLeakRes = await request(
+          "POST",
+          "/v1/chat/completions",
+          { messages: [{ role: "user", content: "hello" }] },
+          { authorization: "Bearer real_admin_secret_token_xyz" }
+        );
+        assert.equal(noLeakRes.status, 401, "Admin Bearer token must not satisfy downstream LLM API key");
+      } finally {
+        if (prevAdmin === undefined) delete process.env.ADMIN_API_KEY; else process.env.ADMIN_API_KEY = prevAdmin;
+        if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = prevOpenAi;
+        process.env.NODE_ENV = prevEnv;
+      }
+
+      // Linear-time ReDoS check on 200 KB adversarial inputs
+      const t0 = performance.now();
+      const redosRes = await request(
+        "POST",
+        "/v1/mask",
+        { text: "a".repeat(200_000) + " " + "ey".repeat(25_000) },
+        { "x-rapidapi-proxy-secret": "test_rapidapi_secret_123" }
+      );
+      const elapsedMs = performance.now() - t0;
+      assert.equal(redosRes.status, 200);
+      assert(elapsedMs < 1000, `Expected linear-time masking (<1000ms), got ${elapsedMs.toFixed(1)}ms`);
+
+      console.log(`✔ POST /v1/proxy, provider_url SSRF block, admin key isolation, multimodal masking, and ReDoS guard (${elapsedMs.toFixed(1)}ms) passed`);
     }
 
     // 9. POST /v1/extract (SSRF protection test)

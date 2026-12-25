@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { paymentMiddleware, x402ResourceServer } from "@x402/express";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
+import { isPlaceholderSecret } from "../engine/session_crypto.mjs";
 
 // Base Mainnet receiving wallet (wallet #15 on basedbot)
 export const DEFAULT_PAYEE = "0x487f865212902e176ba60ec0573b87859e59b271";
@@ -20,8 +21,15 @@ export const PROTECTED_ROUTES = [
   { route: "POST /v1/scan-contract", description: "Solidity invariant and security linter" },
 ];
 
-// Track settled legacy direct-tx hashes to prevent double-spending
+// Track settled and in-flight legacy direct-tx hashes to prevent double-spending / concurrent races
 const processedTransactions = new Set();
+const inFlightTransactions = new Set();
+
+function isActiveSecret(secret) {
+  if (typeof secret !== "string" || secret.trim().length === 0) return false;
+  if (process.env.NODE_ENV === "production" && isPlaceholderSecret(secret)) return false;
+  return true;
+}
 
 function safeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
@@ -49,17 +57,21 @@ async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc, rpcUrl
     return { valid: false, reason: "Invalid transaction hash format" };
   }
 
-  if (processedTransactions.has(txHash.toLowerCase())) {
-    return { valid: false, reason: "Transaction hash already consumed (replay prevented)" };
+  const normalizedHash = txHash.toLowerCase();
+  if (processedTransactions.has(normalizedHash) || inFlightTransactions.has(normalizedHash)) {
+    return { valid: false, reason: "Transaction hash already consumed or verification in flight (replay prevented)" };
   }
 
-  // Hermetic test bypass mode for legacy X-Payment-Tx unit tests
-  if (process.env.NODE_ENV === "test" && txHash.startsWith("0xtest_valid_")) {
-    processedTransactions.add(txHash.toLowerCase());
-    return { valid: true, txHash, amountUsdc: minAmountUsdc };
-  }
+  // Reserve hash synchronously before any await so concurrent requests cannot race the RPC lookup
+  inFlightTransactions.add(normalizedHash);
 
   try {
+    // Hermetic test bypass mode for legacy X-Payment-Tx unit tests
+    if (process.env.NODE_ENV === "test" && txHash.startsWith("0xtest_valid_")) {
+      processedTransactions.add(normalizedHash);
+      return { valid: true, txHash, amountUsdc: minAmountUsdc };
+    }
+
     const res = await fetch(rpcUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -110,10 +122,12 @@ async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc, rpcUrl
       return { valid: false, reason: "No qualifying USDC transfer to payee address found in transaction logs" };
     }
 
-    processedTransactions.add(txHash.toLowerCase());
+    processedTransactions.add(normalizedHash);
     return { valid: true, txHash, blockNumber: receipt.blockNumber };
   } catch (err) {
     return { valid: false, reason: `RPC error: ${err.message}` };
+  } finally {
+    inFlightTransactions.delete(normalizedHash);
   }
 }
 
@@ -198,6 +212,8 @@ export function createPaywallMiddleware(options = {}) {
   const network = options.network || process.env.X402_NETWORK || DEFAULT_X402_NETWORK;
   const baseRpcUrl = options.baseRpcUrl || process.env.BASE_RPC_URL || "https://mainnet.base.org";
   const builderCode = options.builderCode ?? process.env.BASE_BUILDER_CODE;
+  // Legacy direct-tx rail is disabled by default on mainnet; opt in explicitly via LEGACY_TX_RAIL=1
+  const enableLegacyTxRail = options.enableLegacyTxRail ?? process.env.LEGACY_TX_RAIL === "1";
 
   const x402Middleware = createX402ExpressMiddleware({
     ...options,
@@ -217,7 +233,7 @@ export function createPaywallMiddleware(options = {}) {
 
     // 2. Check RapidAPI Gateway
     const clientRapidSecret = req.headers["x-rapidapi-proxy-secret"];
-    if (rapidApiSecret && safeEqual(clientRapidSecret, rapidApiSecret)) {
+    if (isActiveSecret(rapidApiSecret) && safeEqual(clientRapidSecret, rapidApiSecret)) {
       req.authContext = {
         method: "rapidapi",
         user: req.headers["x-rapidapi-user"] || "rapidapi_consumer",
@@ -230,16 +246,16 @@ export function createPaywallMiddleware(options = {}) {
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith("Bearer ")) {
       const token = authHeader.slice(7).trim();
-      if (adminApiKey && safeEqual(token, adminApiKey)) {
+      if (isActiveSecret(adminApiKey) && safeEqual(token, adminApiKey)) {
         req.authContext = { method: "admin_token", user: "admin" };
         return next();
       }
     }
 
-    // 4. Legacy direct on-chain tx hash rail (only when standard x402 header is not supplied)
+    // 4. Optional legacy direct on-chain tx hash rail (disabled by default; opt-in via LEGACY_TX_RAIL=1)
     const hasStandardX402Header = Boolean(req.headers["payment-signature"] || req.headers["x-payment"]);
     const paymentTx = req.headers["x-payment-tx"] || req.headers["x-tx-hash"];
-    if (paymentTx && !hasStandardX402Header) {
+    if (enableLegacyTxRail && paymentTx && !hasStandardX402Header) {
       const verification = await verifyBaseTransaction(paymentTx, payee, priceUsdc, baseRpcUrl);
       if (verification.valid) {
         req.authContext = {

@@ -16,12 +16,13 @@ import crypto from "node:crypto";
 
 export const PII_INFERENCE_PROXY_RECEIPT_SCHEMA = "dizzy.pii_inference_proxy_receipt.v1";
 
+// Bounded, lookbehind-anchored patterns to prevent O(n^2) catastrophic backtracking (ReDoS)
 const PATTERNS = Object.freeze({
-  SECRET_KEY: /(?:Bearer\s+[A-Za-z0-9\-._~+/]+=*|sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{36}|AKIA[0-9A-Z]{16}|ey[A-Za-z0-9-_]+\.ey[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+)/g,
-  ETH_ADDRESS: /0x[a-fA-F0-9]{40}/g,
-  EMAIL: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
-  LOCAL_PATH_WIN: /[A-Za-z]:\\(?:Users|Documents and Settings)\\[a-zA-Z0-9_.-]+(?:\\(?:[a-zA-Z0-9_.-]+))*/g,
-  LOCAL_PATH_UNIX: /\/(?:home|Users)\/[a-zA-Z0-9_.-]+(?:\/(?:[a-zA-Z0-9_.-]+))*/g,
+  SECRET_KEY: /(?:\bBearer[ \t]+[A-Za-z0-9\-._~+/]{8,512}={0,2}|(?<![A-Za-z0-9_-])(?:sk-[a-zA-Z0-9]{20,256}|ghp_[a-zA-Z0-9]{36}|AKIA[0-9A-Z]{16}|ey[A-Za-z0-9_-]{4,512}\.ey[A-Za-z0-9_-]{4,1024}\.[A-Za-z0-9_-]{8,512})(?![A-Za-z0-9_-]))/g,
+  ETH_ADDRESS: /\b0x[a-fA-F0-9]{40}\b/g,
+  EMAIL: /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]{1,64}@(?:[a-zA-Z0-9-]{1,63}\.){1,8}[a-zA-Z]{2,24}(?![a-zA-Z0-9.-])/g,
+  LOCAL_PATH_WIN: /[A-Za-z]:\\(?:Users|Documents and Settings)\\[a-zA-Z0-9_.-]{1,128}(?:\\[a-zA-Z0-9_.-]{1,128}){0,16}/g,
+  LOCAL_PATH_UNIX: /\/(?:home|Users)\/[a-zA-Z0-9_.-]{1,128}(?:\/[a-zA-Z0-9_.-]{1,128}){0,16}/g,
   IP_ADDRESS: /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})\b/g,
 });
 
@@ -129,6 +130,15 @@ export class PiiSafeInferenceProxy {
         const out = { ...msg };
         if (typeof out.content === "string") {
           out.content = session.maskText(out.content);
+        } else if (Array.isArray(out.content)) {
+          // Support OpenAI multimodal content part arrays without leaking raw PII
+          out.content = out.content.map((part) => {
+            if (typeof part === "string") return session.maskText(part);
+            if (part && typeof part === "object" && typeof part.text === "string") {
+              return { ...part, text: session.maskText(part.text) };
+            }
+            return part;
+          });
         }
         if (typeof out.text === "string") {
           out.text = session.maskText(out.text);

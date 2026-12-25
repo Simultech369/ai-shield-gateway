@@ -5,13 +5,24 @@ const IV_BYTES = 12;
 const AUTH_TAG_BYTES = 16;
 const HKDF_INFO = Buffer.from("ai-shield-gateway:session-map:v2", "utf8");
 const MIN_SECRET_LENGTH = 16;
+const PLACEHOLDER_SECRETS = new Set([
+  "replace_with_32_byte_random_hex_secret",
+  "your_admin_secret_token",
+  "your_rapidapi_proxy_secret_here",
+]);
 
 let ephemeralDevSecret = null;
 let warnedEphemeral = false;
 
+export function isPlaceholderSecret(value) {
+  if (typeof value !== "string") return false;
+  const normalized = value.trim().toLowerCase();
+  return PLACEHOLDER_SECRETS.has(normalized) || normalized.startsWith("replace_with_");
+}
+
 /**
  * Derives a 32-byte AES-256-GCM key via HKDF-SHA256.
- * Fails closed in production if SESSION_SECRET is unset or too short.
+ * Fails closed in production if SESSION_SECRET is unset, too short, or left as a template placeholder.
  * In non-production environments, generates a per-process ephemeral secret once.
  */
 export function resolveSessionKey(options = {}) {
@@ -19,6 +30,11 @@ export function resolveSessionKey(options = {}) {
   const provided = options.secret ?? process.env.SESSION_SECRET;
 
   if (typeof provided === "string" && provided.trim().length >= MIN_SECRET_LENGTH) {
+    if (env === "production" && isPlaceholderSecret(provided)) {
+      throw new Error(
+        "SESSION_SECRET is set to an example placeholder value; provide a real random secret in production."
+      );
+    }
     return Buffer.from(
       crypto.hkdfSync("sha256", Buffer.from(provided, "utf8"), Buffer.alloc(0), HKDF_INFO, 32)
     );

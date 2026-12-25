@@ -1,24 +1,63 @@
 import assert from "node:assert/strict";
-import { htmlToMarkdown, validateSafeUrl } from "../src/engine/web_extractor.mjs";
+import {
+  extractUrlToMarkdown,
+  htmlToMarkdown,
+  isBlockedIp,
+  resolveAndValidateUrl,
+  validateSafeUrl,
+} from "../src/engine/web_extractor.mjs";
 
 console.log("=== Testing Web-to-Markdown Extractor Engine ===");
 
-// 1. SSRF prevention
-const blocked1 = validateSafeUrl("http://localhost:3000/api");
-assert.equal(blocked1.valid, false);
+// 1. SSRF prevention (IPv4, IPv6, IPv4-mapped IPv6, trailing dot, CGNAT, credentials)
+const blockedUrls = [
+  "http://localhost:3000/api",
+  "http://localhost./",
+  "http://sub.localhost/",
+  "http://127.0.0.1:8000",
+  "http://192.168.1.1",
+  "http://10.0.0.1/",
+  "http://169.254.169.254/latest/meta-data/",
+  "http://0.1.2.3/",
+  "http://100.64.0.1/",
+  "http://[::1]/",
+  "http://[::ffff:127.0.0.1]/",
+  "http://[::ffff:169.254.169.254]/latest/meta-data/",
+  "http://[fd00::1]/",
+  "http://[fe80::1]/",
+  "http://user:pass@example.com/",
+  "file:///etc/passwd",
+];
+for (const u of blockedUrls) {
+  assert.equal(validateSafeUrl(u).valid, false, `Expected SSRF block for ${u}`);
+}
 
-const blocked2 = validateSafeUrl("http://127.0.0.1:8000");
-assert.equal(blocked2.valid, false);
-
-const blocked3 = validateSafeUrl("http://192.168.1.1");
-assert.equal(blocked3.valid, false);
-
-const blocked4 = validateSafeUrl("file:///etc/passwd");
-assert.equal(blocked4.valid, false);
+assert.equal(isBlockedIp("93.184.216.34"), false);
+assert.equal(isBlockedIp("2606:2800:220:1:248:1893:25c8:1946"), false);
 
 const allowed = validateSafeUrl("https://news.ycombinator.com");
 assert.equal(allowed.valid, true);
-console.log("✔ SSRF filters correctly block internal & dangerous URLs");
+
+// 1b. DNS-based SSRF and redirect-to-internal SSRF prevention
+await assert.rejects(
+  () => resolveAndValidateUrl("http://evil.nip.io/", async () => [{ address: "127.0.0.1", family: 4 }]),
+  /SSRF Blocked/
+);
+await assert.rejects(
+  () => resolveAndValidateUrl("http://rebind.example/", async () => [
+    { address: "93.184.216.34", family: 4 },
+    { address: "169.254.169.254", family: 4 },
+  ]),
+  /SSRF Blocked/
+);
+await assert.rejects(
+  () => extractUrlToMarkdown("https://public.example/start", {
+    _lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    _fetchPinned: async () => ({ status: 302, location: "http://169.254.169.254/latest/meta-data/", body: "" }),
+  }),
+  /SSRF Blocked/
+);
+console.log("✔ SSRF filters correctly block IPv4/IPv6/CGNAT/DNS/redirect bypasses");
 
 // 2. HTML to Markdown parsing
 const sampleHtml = `
