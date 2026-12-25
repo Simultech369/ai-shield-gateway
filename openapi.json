@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "AI Shield Gateway API",
-    "description": "Zero-Leak PII Surrogate Shield, Drop-In OpenAI Privacy Proxy, Web Extractor & Cryptographic Grounding Verifier.",
-    "version": "1.1.0",
+    "description": "Zero-Leak PII Surrogate Shield, Drop-In OpenAI Privacy Proxy, Web Extractor, Cryptographic Grounding Verifier & Solidity Invariant Scanner with x402 Base Mainnet USDC & Bazaar Discovery.",
+    "version": "1.2.0",
     "contact": {
       "name": "Simultech AI Security",
       "url": "https://github.com/Simultech369"
@@ -11,8 +11,8 @@
   },
   "servers": [
     {
-      "url": "https://ai-shield-gateway.up.railway.app",
-      "description": "Production Cloud Deployment"
+      "url": "https://ai-shield-gateway-7zlt.onrender.com",
+      "description": "Production Base Mainnet Deployment (Render)"
     },
     {
       "url": "http://localhost:3000",
@@ -83,10 +83,29 @@
     "/v1/proxy": {
       "post": {
         "summary": "LLM Privacy Proxy Alias",
-        "description": "Flexible alias for /v1/chat/completions supporting prompt strings or messages arrays across OpenAI, Groq, and Ollama.",
+        "description": "Flexible alias for /v1/chat/completions supporting prompt strings or messages arrays across allowlisted providers (openai, groq).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "model": { "type": "string", "example": "gpt-4o-mini" },
+                  "provider": { "type": "string", "enum": ["openai", "groq"], "example": "openai" },
+                  "prompt": { "type": "string", "example": "Summarize the email for alice@acme.org." },
+                  "messages": { "type": "array", "items": { "type": "object" } }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Unmasked completion with receipt"
+          },
+          "402": {
+            "description": "Payment Required via RapidAPI or Base USDC x402 protocol"
           }
         }
       }
@@ -157,6 +176,9 @@
           },
           "400": {
             "description": "Invalid recovery token"
+          },
+          "402": {
+            "description": "Payment Required via RapidAPI or Base USDC x402 protocol"
           }
         }
       }
@@ -195,6 +217,9 @@
           },
           "403": {
             "description": "SSRF Blocked: Internal or dangerous host"
+          },
+          "402": {
+            "description": "Payment Required via RapidAPI or Base USDC x402 protocol"
           }
         }
       }
@@ -202,7 +227,7 @@
     "/v1/verify-citations": {
       "post": {
         "summary": "Verify Citations",
-        "description": "Cryptographically verifies cited quotes against local corpus files or context packets, preventing RAG hallucinations.",
+        "description": "Cryptographically verifies cited quotes against caller-supplied context packets, preventing RAG hallucinations.",
         "requestBody": {
           "required": true,
           "content": {
@@ -230,6 +255,9 @@
         "responses": {
           "200": {
             "description": "Grounding verification receipt with SHA-256 evidence"
+          },
+          "402": {
+            "description": "Payment Required via RapidAPI or Base USDC x402 protocol"
           }
         }
       }
@@ -267,6 +295,9 @@
           },
           "400": {
             "description": "Missing code string"
+          },
+          "402": {
+            "description": "Payment Required via RapidAPI or Base USDC x402 protocol"
           }
         }
       }

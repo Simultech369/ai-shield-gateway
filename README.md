@@ -4,7 +4,9 @@
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/Simultech369/ai-shield-gateway)
 [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new)
 
-**Zero-Leak PII Surrogate Shield, Drop-In OpenAI Privacy Proxy, AI Agent Web Extractor & Cryptographic Grounding Verifier with Dual-Rail Monetization (RapidAPI + x402 on Base).**
+**Zero-Leak PII Surrogate Shield, Drop-In OpenAI Privacy Proxy, AI Agent Web Extractor, Cryptographic Grounding Verifier & Solidity Invariant Scanner with Dual-Rail Monetization (RapidAPI + x402 Base Mainnet USDC & Bazaar Discovery).**
+
+**Live Base Mainnet Endpoint:** `https://ai-shield-gateway-7zlt.onrender.com`
 
 ---
 
@@ -13,24 +15,27 @@
 The **AI Shield Gateway** is an automated privacy, security, and verification infrastructure service designed for LLM applications, RAG pipelines, and autonomous AI agents:
 
 1. **Drop-In OpenAI Privacy Proxy (`POST /v1/chat/completions` & `POST /v1/proxy`):**
-   - Seamless drop-in replacement for OpenAI endpoints. Set `base_url="https://ai-shield-gateway.up.railway.app/v1"`.
-   - Intercepts requests, bijectively masks emails, API keys, private keys, ETH/crypto addresses, IP addresses, and filesystem paths before egress to OpenAI/Groq/Anthropic.
-   - Forwards sanitized payload to upstream model provider (OpenAI never sees your raw PII or secrets).
+   - Seamless drop-in replacement for OpenAI endpoints. Set `base_url="https://ai-shield-gateway-7zlt.onrender.com/v1"`.
+   - Intercepts requests, bijectively masks emails, API keys, private keys, ETH/crypto addresses, IP addresses, and filesystem paths before egress to allowlisted upstream providers (`openai`, `groq`).
+   - Forwards sanitized payload to upstream model provider (OpenAI/Groq never see your raw PII or secrets).
    - Re-hydrates completions on ingress and attaches cryptographic SHA-256 evidence receipts.
 
 2. **Web-to-Markdown AI Agent Extractor (`POST /v1/extract`):**
    - High-speed web scraper specifically formatted for AI agents and LLMs.
    - Strips boilerplate, navigation, ads, footers, and scripts.
    - Emits clean, token-efficient semantic Markdown with headings, code blocks, links, tables, and structured metadata.
-   - Built-in SSRF protection blocking private IP ranges and internal network attacks.
+   - Built-in SSRF protection blocking private IPv4/IPv6/CGNAT ranges, DNS rebinding, unsafe redirects, and oversized payloads (2 MB cap).
 
 3. **Reversible PII Shield (`POST /v1/mask` & `POST /v1/unmask`):**
    - Bijective surrogate masking (`{{SURROGATE_EMAIL_1}}`, etc.) with co-reference preservation.
    - Generates authenticated AES-256-GCM encrypted recovery tokens (random 12-byte IV, HKDF-derived key) for offline or custom pipeline unmasking.
 
 4. **Cryptographic Citation Grounding Verifier (`POST /v1/verify-citations`):**
-   - Verifies whether LLM citations exist verbatim in source corpus documents.
+   - Verifies whether LLM citations exist verbatim in supplied `context_packets`.
    - Catches phantom hallucinations and emits tamper-evident SHA-256 evidence receipts.
+
+5. **Solidity Invariant & Security Scanner (`POST /v1/scan-contract`):**
+   - Static analyzer for Solidity smart contracts detecting `tx.origin`, reentrancy vectors, unchecked transfers, precision loss, and dangerous opcodes with signed SHA-256 receipts.
 
 ---
 
@@ -46,9 +51,9 @@ The API operates two parallel payment rails so you capture revenue from both Web
            ┌────────────────────────────┴───────────────────────────┐
            ▼                                                        ▼
  [ Rail 1: RapidAPI Gateway ]                             [ Rail 2: x402 Base USDC ]
- • RapidAPI handles credit cards                          • Returns HTTP 402 Payment Required
- • Automatic monthly & per-call billing                   • Agent transfers $0.05 USDC on Base
- • Validates X-RapidAPI-Proxy-Secret                      • Verifies on-chain via Base RPC
+ • RapidAPI handles credit cards                          • Returns HTTP 402 + Bazaar schema
+ • Automatic monthly & per-call billing                   • Agent pays $0.05 USDC on Base
+ • Validates X-RapidAPI-Proxy-Secret                      • Verified & settled via CDP x402
            │                                                        │
            └────────────────────────────┬───────────────────────────┘
                                         ▼
@@ -59,18 +64,18 @@ The API operates two parallel payment rails so you capture revenue from both Web
 - Callers pass header: `X-RapidAPI-Proxy-Secret: <secret>` and `X-RapidAPI-User: <user>`.
 - RapidAPI bills users ($19/mo or $0.03/call) and pays out directly to your PayPal or Bank.
 
-### Rail 2: Web3 Autonomous AI Agents (x402 v2 Protocol via `@x402/express`)
-- If no auth is provided, the API returns an x402 v2 `402 Payment Required` challenge (`PAYMENT-REQUIRED` header + discovery headers):
+### Rail 2: Web3 Autonomous AI Agents (x402 v2 Protocol via `@x402/express` + `@x402/extensions/bazaar`)
+- If no auth is provided, every protected endpoint returns an x402 v2 `402 Payment Required` challenge (`PAYMENT-REQUIRED` header with `extensions.bazaar` input/output JSON schemas + discovery headers):
   ```http
   HTTP/1.1 402 Payment Required
-  PAYMENT-REQUIRED: <base64-encoded x402 PaymentRequirements for eip155:8453>
+  PAYMENT-REQUIRED: <base64-encoded x402 v2 PaymentRequirements + extensions.bazaar for eip155:8453>
   X-Accept-Currency: USDC
   X-Price: 0.05
   X-Pay-To: 0x487f865212902e176ba60ec0573b87859e59b271
   X-Chain-ID: 8453
   X-Token-Contract: 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913
   ```
-- Autonomous AI agents (Coinbase AgentKit, LangChain, Eliza, `@x402/fetch`) sign an exact Base USDC payment payload, attach the `PAYMENT-SIGNATURE` header, and `@x402/express` verifies and settles it through the configured facilitator. Legacy callers can also pass `X-Payment-Tx: <tx_hash>`.
+- Autonomous AI agents (Coinbase AgentKit, LangChain, Eliza, `@x402/fetch`) discover schemas via Bazaar metadata, sign an exact Base Mainnet USDC payment payload, attach the `PAYMENT-SIGNATURE` header, and `@x402/express` verifies and settles it via Coinbase CDP's managed x402 facilitator (`https://api.cdp.coinbase.com/platform/v2/x402`). The legacy direct `X-Payment-Tx` rail is disabled by default (opt-in via `LEGACY_TX_RAIL=1`).
 
 ---
 
@@ -83,10 +88,11 @@ import os
 
 # Point official OpenAI client to AI Shield Gateway
 client = OpenAI(
-    base_url="https://ai-shield-gateway.up.railway.app/v1",
-    api_key=os.environ["OPENAI_API_KEY"],
+    base_url="https://ai-shield-gateway-7zlt.onrender.com/v1",
+    api_key="unused-pass-downstream-key-via-header",
     default_headers={
         "X-RapidAPI-Proxy-Secret": os.environ["RAPIDAPI_PROXY_SECRET"],
+        "X-Downstream-Api-Key": os.environ["OPENAI_API_KEY"],
     },
 )
 
@@ -107,7 +113,7 @@ print(response.choices[0].message.content)
 import requests
 
 res = requests.post(
-    "https://ai-shield-gateway.up.railway.app/v1/extract",
+    "https://ai-shield-gateway-7zlt.onrender.com/v1/extract",
     json={"url": "https://news.ycombinator.com"},
     headers={"X-RapidAPI-Proxy-Secret": "YOUR_SECRET"},
 ).json()
@@ -120,19 +126,22 @@ print(res["markdown"]) # Clean markdown, boilerplate stripped, agent-ready!
 
 ## 📦 1-Click Deployment
 
-### Deploy to Railway / Render / Fly.io:
-1. Connect this repo to Railway or Render.
+### Deploy to Render / Railway / Fly.io:
+1. Connect this repo to Render or Railway.
 2. It detects the `Dockerfile` automatically.
-3. Set environment variables:
+3. Set environment variables for **Base Mainnet (`eip155:8453`)**:
    - `BASE_PAYEE_ADDRESS=0x487f865212902e176ba60ec0573b87859e59b271`
+   - `X402_NETWORK=eip155:8453`
+   - `BASE_RPC_URL=https://mainnet.base.org`
+   - `CDP_API_KEY_ID=<coinbase_cdp_key_id>`
+   - `CDP_API_KEY_SECRET=<coinbase_cdp_private_key>`
    - `SESSION_SECRET=<generate_32_byte_random_hex>`
-   - `RAPIDAPI_PROXY_SECRET=<generate_random_secret>`
-   - `X402_FACILITATOR_URL=<mainnet_facilitator_url>` (plus optional `BASE_BUILDER_CODE`)
-4. Click **Deploy**.
+   - *(Optional)* `RAPIDAPI_PROXY_SECRET`, `ADMIN_API_KEY`, `OPENAI_API_KEY`, `BASE_BUILDER_CODE`
+4. Click **Deploy** (for Base Sepolia staging without CDP keys, set `X402_NETWORK=eip155:84532`, `BASE_RPC_URL=https://sepolia.base.org`, and `X402_FACILITATOR_URL=https://x402.org/facilitator`).
 
 ---
 
 ## 🌐 Publish to RapidAPI Hub (3 Steps)
 1. Go to [RapidAPI Studio](https://rapidapi.com/studio).
 2. Click **Create New API** -> **Import from OpenAPI Spec**.
-3. Upload [`openapi.json`](./openapi.json), set your upstream URL (e.g. `https://ai-shield-gateway.up.railway.app`), configure your pricing tiers ($0 free tier with 50 calls, $19 Pro tier with 2,500 calls), and hit **Publish**!
+3. Upload [`openapi.json`](./openapi.json), set your upstream URL to `https://ai-shield-gateway-7zlt.onrender.com`, configure your pricing tiers ($0 free tier with 50 calls, $19 Pro tier with 2,500 calls), and hit **Publish**!

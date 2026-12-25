@@ -60,6 +60,7 @@ export function createApp(options = {}) {
         x402_base: {
           protocol: "x402-v2 (@x402/express)",
           facilitator: facilitatorMode,
+          bazaar_discovery: true,
           payee,
           price_usdc: String(priceUsdc),
           network,
@@ -69,7 +70,7 @@ export function createApp(options = {}) {
       },
       endpoints: {
         "POST /v1/chat/completions": "Drop-in OpenAI proxy. Egress PII masking, upstream forward, ingress re-hydration with cryptographic receipt",
-        "POST /v1/proxy": "Alias for /v1/chat/completions with flexible provider options (OpenAI, Groq, Ollama)",
+        "POST /v1/proxy": "Alias for /v1/chat/completions with flexible provider options (OpenAI, Groq)",
         "POST /v1/mask": "Mask sensitive PII/secrets with reversible surrogates before LLM egress",
         "POST /v1/unmask": "Re-hydrate original entities in LLM completions via recovery token",
         "POST /v1/extract": "Clean semantic Web-to-Markdown scraper for AI agents with SSRF protection",

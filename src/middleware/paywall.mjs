@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { paymentMiddleware, x402ResourceServer } from "@x402/express";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
+import { bazaarResourceServerExtension, declareDiscoveryExtension } from "@x402/extensions/bazaar";
 import { createFacilitatorConfig } from "@coinbase/x402";
 import { isPlaceholderSecret } from "../engine/session_crypto.mjs";
 
@@ -15,13 +16,288 @@ export const DEFAULT_FACILITATOR_URL = "https://x402.org/facilitator";
 export const CDP_FACILITATOR_URL = "https://api.cdp.coinbase.com/platform/v2/x402";
 
 export const PROTECTED_ROUTES = [
-  { route: "POST /v1/mask", description: "Mask PII and secrets with reversible surrogates" },
-  { route: "POST /v1/unmask", description: "Restore masked PII entities from an encrypted recovery token" },
-  { route: "POST /v1/chat/completions", description: "Drop-in OpenAI privacy proxy with egress masking and ingress unmasking" },
-  { route: "POST /v1/proxy", description: "Privacy-shielded LLM proxy with cryptographic receipt" },
-  { route: "POST /v1/extract", description: "SSRF-protected Web-to-Markdown extractor for AI agents" },
-  { route: "POST /v1/verify-citations", description: "Cryptographic RAG citation grounding verifier" },
-  { route: "POST /v1/scan-contract", description: "Solidity invariant and security linter" },
+  {
+    route: "POST /v1/mask",
+    description: "Mask PII and secrets with reversible surrogates and an AES-256-GCM recovery token",
+    discovery: {
+      bodyType: "json",
+      input: {
+        text: "Contact alice@example.com about 0x1111111111111111111111111111111111111111",
+      },
+      inputSchema: {
+        type: "object",
+        properties: {
+          text: { type: "string", description: "Plaintext string to sanitize" },
+          messages: { type: "array", description: "OpenAI-style chat messages array to sanitize" },
+        },
+      },
+      output: {
+        example: {
+          success: true,
+          masked_text: "Contact {{SURROGATE_EMAIL_1}} about {{SURROGATE_ETH_ADDRESS_1}}",
+          recovery_token: "v2.<iv>.<tag>.<ciphertext>",
+          entities_masked: 2,
+          breakdown: { EMAIL: 1, ETH_ADDRESS: 1 },
+          receipt: { schema_version: "dizzy.pii_inference_proxy_receipt.v1", evidence_sha256: "<sha256>" },
+        },
+        schema: {
+          type: "object",
+          properties: {
+            success: { type: "boolean" },
+            masked_text: { type: "string" },
+            recovery_token: { type: "string" },
+            entities_masked: { type: "number" },
+            breakdown: { type: "object" },
+            receipt: { type: "object" },
+          },
+          required: ["success", "recovery_token", "entities_masked", "receipt"],
+        },
+      },
+    },
+  },
+  {
+    route: "POST /v1/unmask",
+    description: "Restore masked PII entities from an authenticated AES-256-GCM recovery token",
+    discovery: {
+      bodyType: "json",
+      input: {
+        text: "Reply sent to {{SURROGATE_EMAIL_1}}.",
+        recovery_token: "v2.<iv>.<tag>.<ciphertext>",
+      },
+      inputSchema: {
+        type: "object",
+        properties: {
+          text: { type: "string", description: "Masked completion text containing surrogate tokens" },
+          recovery_token: { type: "string", description: "AES-256-GCM recovery token returned by /v1/mask" },
+        },
+        required: ["text", "recovery_token"],
+      },
+      output: {
+        example: {
+          success: true,
+          unmasked_text: "Reply sent to alice@example.com.",
+        },
+        schema: {
+          type: "object",
+          properties: {
+            success: { type: "boolean" },
+            unmasked_text: { type: "string" },
+          },
+          required: ["success", "unmasked_text"],
+        },
+      },
+    },
+  },
+  {
+    route: "POST /v1/chat/completions",
+    description: "Drop-in OpenAI privacy proxy with egress PII masking, upstream forwarding, and ingress unmasking",
+    discovery: {
+      bodyType: "json",
+      input: {
+        model: "gpt-4o-mini",
+        provider: "openai",
+        messages: [{ role: "user", content: "Draft a refund email for alice@acme.org." }],
+      },
+      inputSchema: {
+        type: "object",
+        properties: {
+          model: { type: "string", description: "Upstream model identifier" },
+          provider: { type: "string", enum: ["openai", "groq"], description: "Allowlisted upstream LLM provider" },
+          messages: { type: "array", description: "OpenAI-compatible chat messages array" },
+          temperature: { type: "number" },
+          max_tokens: { type: "number" },
+        },
+        required: ["messages"],
+      },
+      output: {
+        example: {
+          id: "chatcmpl-pii-12345678",
+          object: "chat.completion",
+          model: "gpt-4o-mini",
+          choices: [{ index: 0, message: { role: "assistant", content: "Refund drafted for alice@acme.org." }, finish_reason: "stop" }],
+          pii_shield: { entities_masked: 1, breakdown: { EMAIL: 1 }, receipt: { evidence_sha256: "<sha256>" } },
+        },
+        schema: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            choices: { type: "array" },
+            pii_shield: { type: "object" },
+          },
+          required: ["choices", "pii_shield"],
+        },
+      },
+    },
+  },
+  {
+    route: "POST /v1/proxy",
+    description: "Privacy-shielded LLM proxy for OpenAI or Groq with cryptographic PII audit receipt",
+    discovery: {
+      bodyType: "json",
+      input: {
+        model: "gpt-4o-mini",
+        provider: "openai",
+        prompt: "Summarize the contract for alice@acme.org.",
+      },
+      inputSchema: {
+        type: "object",
+        properties: {
+          model: { type: "string" },
+          provider: { type: "string", enum: ["openai", "groq"] },
+          prompt: { type: "string", description: "Single-turn prompt string (alternative to messages)" },
+          messages: { type: "array", description: "OpenAI-compatible chat messages array" },
+        },
+      },
+      output: {
+        example: {
+          id: "chatcmpl-pii-12345678",
+          choices: [{ index: 0, message: { role: "assistant", content: "Summary for alice@acme.org." }, finish_reason: "stop" }],
+          pii_shield: { entities_masked: 1, breakdown: { EMAIL: 1 }, receipt: { evidence_sha256: "<sha256>" } },
+        },
+        schema: {
+          type: "object",
+          properties: {
+            choices: { type: "array" },
+            pii_shield: { type: "object" },
+          },
+          required: ["choices", "pii_shield"],
+        },
+      },
+    },
+  },
+  {
+    route: "POST /v1/extract",
+    description: "SSRF-protected Web-to-Markdown extractor for AI agents",
+    discovery: {
+      bodyType: "json",
+      input: {
+        url: "https://example.com",
+        options: { max_chars: 20000, include_images: false },
+      },
+      inputSchema: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "Public HTTP(S) URL to extract" },
+          options: {
+            type: "object",
+            properties: {
+              max_chars: { type: "number" },
+              include_images: { type: "boolean" },
+            },
+          },
+        },
+        required: ["url"],
+      },
+      output: {
+        example: {
+          success: true,
+          url: "https://example.com",
+          title: "Example Domain",
+          markdown: "# Example Domain",
+          char_count: 16,
+          content_sha256: "<sha256>",
+        },
+        schema: {
+          type: "object",
+          properties: {
+            success: { type: "boolean" },
+            url: { type: "string" },
+            title: { type: "string" },
+            markdown: { type: "string" },
+            char_count: { type: "number" },
+            content_sha256: { type: "string" },
+          },
+          required: ["success", "url", "markdown"],
+        },
+      },
+    },
+  },
+  {
+    route: "POST /v1/verify-citations",
+    description: "Cryptographic RAG citation grounding verifier against supplied context packets",
+    discovery: {
+      bodyType: "json",
+      input: {
+        claim_id: "claim_01",
+        citations: [{ file_path: "policy.md", quote: "Net-30 payment terms apply.", lines: [1, 2] }],
+        context_packets: { "policy.md": "Net-30 payment terms apply.\nLate fee is 1.5%." },
+      },
+      inputSchema: {
+        type: "object",
+        properties: {
+          claim_id: { type: "string" },
+          citations: { type: "array", description: "Quoted claims to verify against context_packets" },
+          context_packets: { type: "object", description: "Map of document identifier to source text" },
+        },
+        required: ["citations", "context_packets"],
+      },
+      output: {
+        example: {
+          success: true,
+          result: {
+            schema_version: "dizzy.citation_grounding.v1",
+            claim_id: "claim_01",
+            accuracy_score: 1,
+            grounding_verdict: "GROUNDING_VERIFIED_PASSED",
+            citations: [{ status: "EXACT_MATCH", verified: true }],
+            receipt_sha256: "<sha256>",
+          },
+        },
+        schema: {
+          type: "object",
+          properties: {
+            success: { type: "boolean" },
+            result: { type: "object" },
+          },
+          required: ["success", "result"],
+        },
+      },
+    },
+  },
+  {
+    route: "POST /v1/scan-contract",
+    description: "Solidity invariant and security static analyzer with signed SHA-256 receipt",
+    discovery: {
+      bodyType: "json",
+      input: {
+        code: "pragma solidity ^0.8.20;\ncontract Vault { function withdraw() public { require(tx.origin == msg.sender); } }",
+        options: { strict: true },
+      },
+      inputSchema: {
+        type: "object",
+        properties: {
+          code: { type: "string", description: "Solidity smart contract source code" },
+          options: {
+            type: "object",
+            properties: {
+              strict: { type: "boolean" },
+            },
+          },
+        },
+        required: ["code"],
+      },
+      output: {
+        example: {
+          success: true,
+          security_score: 75,
+          posture: "FAIL_HIGH_RISK",
+          issues: [{ id: "SWC-115", severity: "HIGH", title: "Authorization through tx.origin" }],
+          receipt: { evidence_sha256: "<sha256>" },
+        },
+        schema: {
+          type: "object",
+          properties: {
+            success: { type: "boolean" },
+            security_score: { type: "number" },
+            posture: { type: "string" },
+            issues: { type: "array" },
+            receipt: { type: "object" },
+          },
+          required: ["success", "security_score", "posture", "issues", "receipt"],
+        },
+      },
+    },
+  },
 ];
 
 // Track settled and in-flight legacy direct-tx hashes to prevent double-spending / concurrent races
@@ -192,7 +468,7 @@ export function createX402RoutesConfig({
   const price = formatUsdPrice(priceUsdc);
   const routes = {};
 
-  for (const { route, description } of PROTECTED_ROUTES) {
+  for (const { route, description, discovery } of PROTECTED_ROUTES) {
     routes[route] = {
       accepts: [
         {
@@ -205,6 +481,9 @@ export function createX402RoutesConfig({
       ],
       description,
       mimeType: "application/json",
+      extensions: {
+        ...declareDiscoveryExtension(discovery),
+      },
     };
   }
 
@@ -223,7 +502,9 @@ export function createX402ExpressMiddleware(options = {}) {
   const facilitatorClient =
     options.facilitatorClient || new HTTPFacilitatorClient(facilitatorSelection.config);
 
-  const resourceServer = new x402ResourceServer(facilitatorClient).register(network, new ExactEvmScheme());
+  const resourceServer = new x402ResourceServer(facilitatorClient)
+    .register(network, new ExactEvmScheme())
+    .registerExtension(bazaarResourceServerExtension);
   const routes = createX402RoutesConfig({ payee, priceUsdc, network });
   const syncFacilitatorOnStart =
     options.syncFacilitatorOnStart ?? process.env.NODE_ENV !== "test";

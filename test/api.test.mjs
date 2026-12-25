@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { validateDiscoveryExtension, validateDiscoveryExtensionSpec } from "@x402/extensions/bazaar";
 import { createApp, encryptSessionMap, decryptSessionMap, resolveSessionKey } from "../src/server.mjs";
 import {
   BASE_SEPOLIA_USDC_CONTRACT,
@@ -6,6 +7,7 @@ import {
   CDP_FACILITATOR_URL,
   DEFAULT_FACILITATOR_URL,
   DEFAULT_PAYEE,
+  PROTECTED_ROUTES,
   resolveFacilitatorSelection,
   usdcContractForNetwork,
 } from "../src/middleware/paywall.mjs";
@@ -32,7 +34,7 @@ function createMockFacilitator() {
             network: "eip155:8453",
           },
         ],
-        extensions: [],
+        extensions: ["bazaar"],
         signers: {},
       };
     },
@@ -125,6 +127,7 @@ async function runTests() {
       assert.equal(root.status, 200);
       assert.equal(root.data.monetization.x402_base.payee, EXPECTED_PAYEE);
       assert.equal(root.data.monetization.x402_base.network, "eip155:8453");
+      assert.equal(root.data.monetization.x402_base.bazaar_discovery, true);
       assert.equal(root.data.monetization.x402_base.builder_code, "bc_test_ai_shield");
       console.log("✔ GET /health and GET / return 200 OK with wallet #15 metadata");
     }
@@ -150,6 +153,27 @@ async function runTests() {
       assert.equal(paymentRequiredPayload.accepts[0].asset.toLowerCase(), BASE_USDC_CONTRACT.toLowerCase());
       assert.equal(paymentRequiredPayload.accepts[0].amount, "50000");
       console.log("✔ Unauthenticated request returns official @x402/express v2 402 PAYMENT-REQUIRED challenge");
+
+      // 2a. Verify all 7 protected routes emit valid x402 Bazaar discovery metadata
+      for (const { route } of PROTECTED_ROUTES) {
+        const [, routePath] = route.split(" ");
+        const probe = await request("POST", routePath, {});
+        assert.equal(probe.status, 402, `Expected 402 for ${route}`);
+        const header = probe.headers["payment-required"];
+        assert(header, `Expected PAYMENT-REQUIRED header for ${route}`);
+        const payload = JSON.parse(Buffer.from(header, "base64").toString("utf8"));
+        const bazaarExt = payload.extensions?.bazaar;
+        assert(bazaarExt, `Expected extensions.bazaar on ${route}`);
+        assert.equal(bazaarExt.info?.input?.type, "http", `Expected http discovery input on ${route}`);
+        assert.equal(bazaarExt.info?.input?.method, "POST", `Expected POST method on ${route}`);
+        assert.equal(bazaarExt.info?.input?.bodyType, "json", `Expected json bodyType on ${route}`);
+        assert.equal(typeof bazaarExt.info?.output?.example, "object", `Expected output example on ${route}`);
+        const specRes = validateDiscoveryExtensionSpec(bazaarExt);
+        assert.equal(specRes.valid, true, `Bazaar spec validation failed on ${route}: ${specRes.errors?.join("; ")}`);
+        const schemaRes = validateDiscoveryExtension(bazaarExt);
+        assert.equal(schemaRes.valid, true, `Bazaar schema validation failed on ${route}: ${schemaRes.errors?.join("; ")}`);
+      }
+      console.log(`✔ All ${PROTECTED_ROUTES.length} protected routes emit schema-valid @x402/extensions/bazaar discovery metadata`);
     }
 
     // 2b. Official @x402/express v2 PAYMENT-SIGNATURE verification & settlement round-trip
@@ -527,7 +551,22 @@ async function runTests() {
       assert.equal(res.data.posture, "FAIL_HIGH_RISK");
       assert(res.data.issues.length >= 2);
       assert(res.data.receipt?.evidence_sha256);
-      console.log("✔ POST /v1/scan-contract analyzes Solidity code, detects flaws and returns signed receipt");
+
+      // Verify /v1/verify-citations never falls back to reading server files outside context_packets
+      const fsProbe = await request(
+        "POST",
+        "/v1/verify-citations",
+        {
+          claim_id: "fs_probe",
+          citations: [{ file_path: "package.json", quote: "ai-shield-api" }],
+          context_packets: {},
+        },
+        { "x-rapidapi-proxy-secret": "test_rapidapi_secret_123" }
+      );
+      assert.equal(fsProbe.status, 200);
+      assert.equal(fsProbe.data.result.citations[0].status, "MISSING_TARGET_DOCUMENT");
+      assert.equal(fsProbe.data.result.citations[0].verified, false);
+      console.log("✔ POST /v1/scan-contract and citation verifier filesystem isolation passed");
     }
 
     console.log("\nALL API, AES-256-GCM & @x402/express v2 TEST SUITES PASSED CLEANLY!");

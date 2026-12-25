@@ -10,6 +10,8 @@ export class CitationGroundingVerifier {
   constructor(options = {}) {
     this.rootDir = options.rootDir || process.cwd();
     this.fuzzyLineSearchWindow = options.fuzzyLineSearchWindow || 20;
+    // Disabled by default for HTTP API safety so remote callers cannot probe server files
+    this.allowFilesystem = Boolean(options.allowFilesystem ?? false);
   }
 
   /**
@@ -129,9 +131,9 @@ export class CitationGroundingVerifier {
 
     // 1. Resolve Document Content
     let docContent = "";
-    if (contextPackets[filePath]) {
-      docContent = contextPackets[filePath];
-    } else if (filePath) {
+    if (Object.prototype.hasOwnProperty.call(contextPackets, filePath)) {
+      docContent = String(contextPackets[filePath]);
+    } else if (filePath && this.allowFilesystem) {
       const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(this.rootDir, filePath);
       if (!fs.existsSync(resolved)) {
         return { status: "MISSING_TARGET_DOCUMENT", verified: false, details: `File not found: ${filePath}` };
@@ -141,6 +143,8 @@ export class CitationGroundingVerifier {
       } catch (err) {
         return { status: "READ_ERROR", verified: false, details: String(err.message || err) };
       }
+    } else if (filePath) {
+      return { status: "MISSING_TARGET_DOCUMENT", verified: false, details: `Document not present in context_packets: ${filePath}` };
     } else {
       return { status: "MISSING_FILE_PATH", verified: false, details: "No file_path specified" };
     }
