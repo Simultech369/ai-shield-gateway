@@ -86,4 +86,19 @@ assert(depRes.issues.some((i) => i.rule_id === "HARDCODED_18_DECIMALS_MULTI_ASSE
 assert(depRes.issues.some((i) => i.rule_id === "DEPOSIT_CREDIT_MISSING_REPLAY_GUARD"));
 console.log("✔ Detected deposit-processing and multi-decimal USDC/cbBTC invariant flaws");
 
+// 4. Adversarial ReDoS benchmark (200 KB repeated deposit/param tokens must scan in <500ms)
+{
+  const adversarial = [
+    "function " + "creditDeposit".repeat(1500) + "!",
+    "function creditDeposit(" + "uint256 id ".repeat(5000),
+    "function depositToken(" + "address token ".repeat(5000),
+    "uint256 usdc" + "a".repeat(50_000) + ";",
+  ].join("\n");
+  const t0 = performance.now();
+  scanSolidityCode(adversarial);
+  const elapsed = performance.now() - t0;
+  assert(elapsed < 500, `Expected linear-time Solidity scan (<500ms), got ${elapsed.toFixed(1)}ms`);
+  console.log(`✔ Linear-time Solidity scanner ReDoS guard passed (${elapsed.toFixed(1)}ms on ${(adversarial.length / 1024).toFixed(0)} KB adversarial input)`);
+}
+
 console.log("ALL SOLIDITY SCANNER TESTS PASSED CLEANLY!");

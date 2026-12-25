@@ -26,14 +26,21 @@ function sha256Hex(value) {
   return crypto.createHash("sha256").update(String(value ?? ""), "utf8").digest("hex");
 }
 
+const MAX_HEX_UINT_LEN = 66; // 0x + 64 hex chars (uint256)
+const MAX_DEC_UINT_LEN = 78; // uint256 max has 78 decimal digits
+
 function parseBlockOrIndex(value) {
-  if (typeof value === "number" && Number.isInteger(value) && value >= 0) return BigInt(value);
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
   if (typeof value === "string") {
     const trimmed = value.trim();
-    if (/^0x[0-9a-fA-F]+$/.test(trimmed)) return BigInt(trimmed);
-    if (/^\d+$/.test(trimmed)) return BigInt(trimmed);
+    if (trimmed.length <= MAX_HEX_UINT_LEN && /^0x[0-9a-fA-F]+$/.test(trimmed)) return BigInt(trimmed);
+    if (trimmed.length <= MAX_DEC_UINT_LEN && /^\d+$/.test(trimmed)) return BigInt(trimmed);
   }
   return null;
+}
+
+function toSafeNumberOrString(bigVal) {
+  return bigVal <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(bigVal) : bigVal.toString();
 }
 
 function formatAtomicUnits(amountAtomic, decimals) {
@@ -143,10 +150,21 @@ export function verifyDepositReceipt({
     });
   }
 
-  // 3. Enforce confirmation depth when block numbers are available
-  const minConf = Number.isInteger(min_confirmations) && min_confirmations >= 1 ? BigInt(min_confirmations) : 12n;
+  // 3. Enforce confirmation depth when block numbers are available (fail closed on malformed inputs)
+  if (min_confirmations !== null && min_confirmations !== undefined) {
+    if (typeof min_confirmations !== "number" || !Number.isSafeInteger(min_confirmations) || min_confirmations < 1) {
+      throw new Error("Invalid min_confirmations: must be a safe positive integer >= 1.");
+    }
+  }
+  const minConf = min_confirmations !== null && min_confirmations !== undefined ? BigInt(min_confirmations) : 12n;
   const txBlock = parseBlockOrIndex(receipt.blockNumber);
-  const headBlock = current_block !== null && current_block !== undefined ? parseBlockOrIndex(current_block) : null;
+  let headBlock = null;
+  if (current_block !== null && current_block !== undefined) {
+    headBlock = parseBlockOrIndex(current_block);
+    if (headBlock === null) {
+      throw new Error("Invalid current_block: must be a non-negative safe integer or bounded uint256 hex/decimal string.");
+    }
+  }
   let confirmations = null;
   if (txBlock === null) {
     failedInvariants.push({
@@ -236,8 +254,17 @@ export function verifyDepositReceipt({
       continue;
     }
 
-    const parsedLogIndex = parseBlockOrIndex(log.logIndex ?? i);
-    const logIndexStr = parsedLogIndex !== null ? parsedLogIndex.toString() : String(i);
+    const hasExplicitLogIndex = log.logIndex !== undefined && log.logIndex !== null;
+    const parsedLogIndex = hasExplicitLogIndex ? parseBlockOrIndex(log.logIndex) : BigInt(i);
+    if (parsedLogIndex === null) {
+      failedInvariants.push({
+        code: "INVALID_LOG_INDEX",
+        severity: "CRITICAL",
+        detail: `Transfer log at array index ${i} has malformed logIndex (${JSON.stringify(log.logIndex)}); cannot safely construct idempotency key.`,
+      });
+      continue;
+    }
+    const logIndexStr = parsedLogIndex.toString();
     if (seenLogIndexes.has(logIndexStr)) {
       failedInvariants.push({
         code: "DUPLICATE_LOG_INDEX_IN_RECEIPT",
@@ -260,7 +287,7 @@ export function verifyDepositReceipt({
 
     totalAtomic += amountAtomic;
     credits.push({
-      log_index: Number(logIndexStr),
+      log_index: toSafeNumberOrString(parsedLogIndex),
       from: fromAddr,
       to: toAddr,
       token_address: tokenAddress,
@@ -296,6 +323,8 @@ export function verifyDepositReceipt({
 
   const verified = failedInvariants.length === 0 && credits.length > 0;
   const verdict = verified ? "DEPOSIT_VERIFIED" : "DEPOSIT_REJECTED";
+  const creditedAtomic = verified ? totalAtomic : 0n;
+  const approvedCredits = verified ? credits : [];
 
   const verificationReceipt = {
     schema_version: DEPOSIT_VERIFICATION_RECEIPT_SCHEMA,
@@ -306,12 +335,12 @@ export function verifyDepositReceipt({
     token_address: tokenAddress,
     decimals: tokenDecimals,
     recipient: expected_recipient.trim(),
-    confirmations: confirmations !== null ? Number(confirmations) : null,
+    confirmations: confirmations !== null ? toSafeNumberOrString(confirmations) : null,
     verdict,
     verified,
-    total_amount_atomic: totalAtomic.toString(),
-    total_amount_formatted: formatAtomicUnits(totalAtomic, tokenDecimals),
-    credit_count: credits.length,
+    total_amount_atomic: creditedAtomic.toString(),
+    total_amount_formatted: formatAtomicUnits(creditedAtomic, tokenDecimals),
+    credit_count: approvedCredits.length,
     failed_invariant_count: failedInvariants.length,
   };
   verificationReceipt.evidence_sha256 = sha256Hex(JSON.stringify(verificationReceipt));
@@ -320,9 +349,9 @@ export function verifyDepositReceipt({
     success: true,
     verified,
     verdict,
-    total_amount_atomic: totalAtomic.toString(),
-    total_amount_formatted: formatAtomicUnits(totalAtomic, tokenDecimals),
-    credits,
+    total_amount_atomic: creditedAtomic.toString(),
+    total_amount_formatted: formatAtomicUnits(creditedAtomic, tokenDecimals),
+    credits: approvedCredits,
     rejected_logs: rejectedLogs,
     failed_invariants: failedInvariants,
     receipt: verificationReceipt,
