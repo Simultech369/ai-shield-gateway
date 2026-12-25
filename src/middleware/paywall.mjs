@@ -2,14 +2,17 @@ import crypto from "node:crypto";
 import { paymentMiddleware, x402ResourceServer } from "@x402/express";
 import { HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactEvmScheme } from "@x402/evm/exact/server";
+import { createFacilitatorConfig } from "@coinbase/x402";
 import { isPlaceholderSecret } from "../engine/session_crypto.mjs";
 
 // Base Mainnet receiving wallet (wallet #15 on basedbot)
 export const DEFAULT_PAYEE = "0x487f865212902e176ba60ec0573b87859e59b271";
 export const BASE_USDC_CONTRACT = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+export const BASE_SEPOLIA_USDC_CONTRACT = "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
 export const DEFAULT_PRICE_USDC = "0.05";
 export const DEFAULT_X402_NETWORK = "eip155:8453";
 export const DEFAULT_FACILITATOR_URL = "https://x402.org/facilitator";
+export const CDP_FACILITATOR_URL = "https://api.cdp.coinbase.com/platform/v2/x402";
 
 export const PROTECTED_ROUTES = [
   { route: "POST /v1/mask", description: "Mask PII and secrets with reversible surrogates" },
@@ -47,6 +50,53 @@ function formatUsdPrice(rawPrice) {
 function chainIdFromNetwork(network) {
   const parts = String(network || DEFAULT_X402_NETWORK).split(":");
   return parts.length === 2 ? parts[1] : "8453";
+}
+
+export function usdcContractForNetwork(network) {
+  return network === "eip155:84532" ? BASE_SEPOLIA_USDC_CONTRACT : BASE_USDC_CONTRACT;
+}
+
+/**
+ * Resolves the x402 facilitator configuration:
+ * - Uses Coinbase CDP managed facilitator (`@coinbase/x402` JWT auth) automatically
+ *   when `CDP_API_KEY_ID` and `CDP_API_KEY_SECRET` are active (unless a custom
+ *   non-default facilitator URL is explicitly configured).
+ * - Otherwise uses `HTTPFacilitatorClient` against `X402_FACILITATOR_URL`
+ *   (defaults to `https://x402.org/facilitator` for Base Sepolia staging).
+ */
+export function resolveFacilitatorSelection(options = {}) {
+  const cdpApiKeyId = options.cdpApiKeyId ?? process.env.CDP_API_KEY_ID;
+  const cdpApiKeySecret = options.cdpApiKeySecret ?? process.env.CDP_API_KEY_SECRET;
+  const explicitUrl = options.facilitatorUrl ?? process.env.X402_FACILITATOR_URL;
+  const facilitatorAuthHeader = options.facilitatorAuthHeader ?? process.env.X402_FACILITATOR_AUTH_HEADER;
+
+  const hasCdpCredentials = isActiveSecret(cdpApiKeyId) && isActiveSecret(cdpApiKeySecret);
+  const customNonDefaultUrl = Boolean(
+    explicitUrl && explicitUrl !== DEFAULT_FACILITATOR_URL && explicitUrl !== CDP_FACILITATOR_URL
+  );
+
+  if (hasCdpCredentials && !customNonDefaultUrl) {
+    const config = createFacilitatorConfig(cdpApiKeyId.trim(), cdpApiKeySecret.trim());
+    return { mode: "coinbase-cdp", url: config.url, config };
+  }
+
+  const url = explicitUrl || DEFAULT_FACILITATOR_URL;
+  return {
+    mode: "http",
+    url,
+    config: {
+      url,
+      ...(facilitatorAuthHeader
+        ? {
+            createAuthHeaders: async () => ({
+              verify: { Authorization: facilitatorAuthHeader },
+              settle: { Authorization: facilitatorAuthHeader },
+              supported: { Authorization: facilitatorAuthHeader },
+            }),
+          }
+        : {}),
+    },
+  };
 }
 
 /**
@@ -168,23 +218,10 @@ export function createX402ExpressMiddleware(options = {}) {
   const payee = options.payee || process.env.BASE_PAYEE_ADDRESS || DEFAULT_PAYEE;
   const priceUsdc = options.priceUsdc || process.env.PRICE_USDC || DEFAULT_PRICE_USDC;
   const network = options.network || process.env.X402_NETWORK || DEFAULT_X402_NETWORK;
-  const facilitatorUrl = options.facilitatorUrl || process.env.X402_FACILITATOR_URL || DEFAULT_FACILITATOR_URL;
-  const facilitatorAuthHeader = options.facilitatorAuthHeader || process.env.X402_FACILITATOR_AUTH_HEADER;
 
+  const facilitatorSelection = resolveFacilitatorSelection(options);
   const facilitatorClient =
-    options.facilitatorClient ||
-    new HTTPFacilitatorClient({
-      url: facilitatorUrl,
-      ...(facilitatorAuthHeader
-        ? {
-            createAuthHeaders: async () => ({
-              verify: { Authorization: facilitatorAuthHeader },
-              settle: { Authorization: facilitatorAuthHeader },
-              supported: { Authorization: facilitatorAuthHeader },
-            }),
-          }
-        : {}),
-    });
+    options.facilitatorClient || new HTTPFacilitatorClient(facilitatorSelection.config);
 
   const resourceServer = new x402ResourceServer(facilitatorClient).register(network, new ExactEvmScheme());
   const routes = createX402RoutesConfig({ payee, priceUsdc, network });
@@ -278,7 +315,7 @@ export function createPaywallMiddleware(options = {}) {
     res.setHeader("X-Price", String(priceUsdc));
     res.setHeader("X-Pay-To", payee);
     res.setHeader("X-Chain-ID", chainIdFromNetwork(network));
-    res.setHeader("X-Token-Contract", BASE_USDC_CONTRACT);
+    res.setHeader("X-Token-Contract", usdcContractForNetwork(network));
     if (builderCode) {
       res.setHeader("X-Base-Builder-Code", builderCode);
     }

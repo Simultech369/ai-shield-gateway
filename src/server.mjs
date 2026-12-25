@@ -6,7 +6,13 @@ import { CitationGroundingVerifier } from "./engine/citation_grounding_verifier.
 import { extractUrlToMarkdown } from "./engine/web_extractor.mjs";
 import { scanSolidityCode } from "./engine/solidity_scanner.mjs";
 import { encryptSessionMap, decryptSessionMap, resolveSessionKey } from "./engine/session_crypto.mjs";
-import { createPaywallMiddleware, DEFAULT_PAYEE, DEFAULT_PRICE_USDC, DEFAULT_X402_NETWORK } from "./middleware/paywall.mjs";
+import {
+  createPaywallMiddleware,
+  DEFAULT_PAYEE,
+  DEFAULT_PRICE_USDC,
+  DEFAULT_X402_NETWORK,
+  resolveFacilitatorSelection,
+} from "./middleware/paywall.mjs";
 
 const VERSION = "1.2.0";
 
@@ -27,6 +33,7 @@ export function createApp(options = {}) {
   const priceUsdc = options.priceUsdc || process.env.PRICE_USDC || DEFAULT_PRICE_USDC;
   const network = options.network || process.env.X402_NETWORK || DEFAULT_X402_NETWORK;
   const builderCode = options.builderCode ?? process.env.BASE_BUILDER_CODE ?? null;
+  const facilitatorMode = options.facilitatorClient ? "custom" : resolveFacilitatorSelection(options).mode;
 
   app.use(cors());
   app.use(express.json({ limit: "1mb" }));
@@ -52,6 +59,7 @@ export function createApp(options = {}) {
         rapidapi: "https://rapidapi.com/simultech/api/ai-shield-gateway",
         x402_base: {
           protocol: "x402-v2 (@x402/express)",
+          facilitator: facilitatorMode,
           payee,
           price_usdc: String(priceUsdc),
           network,

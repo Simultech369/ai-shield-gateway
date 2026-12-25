@@ -11,14 +11,25 @@ services:
       - key: NODE_ENV
         value: production
       - key: BASE_RPC_URL
-        value: https://mainnet.base.org
+        value: https://sepolia.base.org
       - key: BASE_PAYEE_ADDRESS
         value: 0x487f865212902e176ba60ec0573b87859e59b271
       - key: PRICE_USDC
         value: 0.05
+      # Staging defaults to Base Sepolia (eip155:84532) via x402.org/facilitator.
+      # For Base Mainnet production: set CDP_API_KEY_ID + CDP_API_KEY_SECRET below,
+      # switch X402_NETWORK to eip155:8453, and switch BASE_RPC_URL to https://mainnet.base.org.
       - key: X402_NETWORK
-        value: eip155:8453
+        value: eip155:84532
       - key: X402_FACILITATOR_URL
         value: https://x402.org/facilitator
+      - key: CDP_API_KEY_ID
+        sync: false
+      - key: CDP_API_KEY_SECRET
+        sync: false
+      - key: ADMIN_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
       - key: SESSION_SECRET
         generateValue: true

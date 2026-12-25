@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { createApp, encryptSessionMap, decryptSessionMap, resolveSessionKey } from "../src/server.mjs";
-import { BASE_USDC_CONTRACT, DEFAULT_PAYEE } from "../src/middleware/paywall.mjs";
+import {
+  BASE_SEPOLIA_USDC_CONTRACT,
+  BASE_USDC_CONTRACT,
+  CDP_FACILITATOR_URL,
+  DEFAULT_FACILITATOR_URL,
+  DEFAULT_PAYEE,
+  resolveFacilitatorSelection,
+  usdcContractForNetwork,
+} from "../src/middleware/paywall.mjs";
 
 process.env.NODE_ENV = "test";
 process.env.RAPIDAPI_PROXY_SECRET = "test_rapidapi_secret_123";
@@ -88,8 +96,26 @@ async function runTests() {
   baseUrl = `http://localhost:${port}`;
 
   try {
-    // 1. Health Probe & Root Metadata
+    // 1. Health Probe, Root Metadata & Facilitator Selection
     {
+      const cdpSel = resolveFacilitatorSelection({
+        cdpApiKeyId: "organizations/org/apiKeys/key-123",
+        cdpApiKeySecret: "secret-key-material-value",
+      });
+      assert.equal(cdpSel.mode, "coinbase-cdp");
+      assert.equal(cdpSel.url, CDP_FACILITATOR_URL);
+      assert.equal(typeof cdpSel.config.createAuthHeaders, "function");
+
+      const httpSel = resolveFacilitatorSelection({
+        cdpApiKeyId: "",
+        cdpApiKeySecret: "",
+      });
+      assert.equal(httpSel.mode, "http");
+      assert.equal(httpSel.url, DEFAULT_FACILITATOR_URL);
+
+      assert.equal(usdcContractForNetwork("eip155:8453"), BASE_USDC_CONTRACT);
+      assert.equal(usdcContractForNetwork("eip155:84532"), BASE_SEPOLIA_USDC_CONTRACT);
+
       const res = await request("GET", "/health");
       assert.equal(res.status, 200);
       assert.equal(res.data.status, "ok");
