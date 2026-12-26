@@ -6,7 +6,9 @@
 
 **Zero-Leak PII Surrogate Shield, Drop-In OpenAI Privacy Proxy, AI Agent Web Extractor, Cryptographic Grounding Verifier & Solidity Invariant Scanner with Dual-Rail Monetization (RapidAPI + x402 Base Mainnet USDC & Bazaar Discovery).**
 
-**Live Base Mainnet Endpoint:** `https://ai-shield-gateway-7zlt.onrender.com`
+**Live Base Mainnet x402 Endpoint:** `https://ai-shield-gateway-7zlt.onrender.com`
+**Live RapidAPI Marketplace Listing:** https://rapidapi.com/JoshDuncan-3Tl1QLZ2t/api/ai-shield-gateway
+**Base Builder Code (ERC-8021):** `bc_uq3zsflx`
 
 ---
 
@@ -64,9 +66,9 @@ The API operates two parallel payment rails so you capture revenue from both Web
                             [ AI Shield Gateway Engine ]
 ```
 
-### Rail 1: Web2 Developers (RapidAPI)
-- Callers pass header: `X-RapidAPI-Proxy-Secret: <secret>` and `X-RapidAPI-User: <user>`.
-- RapidAPI bills users ($19/mo or $0.03/call) and pays out directly to your PayPal or Bank.
+### Rail 1: Web2 Developers (RapidAPI Marketplace)
+- Subscribe directly on [RapidAPI Hub (`ai-shield-gateway`)](https://rapidapi.com/JoshDuncan-3Tl1QLZ2t/api/ai-shield-gateway) with a Free tier and Pro/Ultra tiers.
+- RapidAPI routes through `ai-shield-gateway.p.rapidapi.com`, handles credit-card billing, and validates `X-RapidAPI-Proxy-Secret` automatically.
 
 ### Rail 2: Web3 Autonomous AI Agents (x402 v2 Protocol via `@x402/express` + `@x402/extensions/bazaar`)
 - If no auth is provided, every protected endpoint returns an x402 v2 `402 Payment Required` challenge (`PAYMENT-REQUIRED` header with `extensions.bazaar` input/output JSON schemas + discovery headers):
@@ -145,7 +147,15 @@ print(res["markdown"]) # Clean markdown, boilerplate stripped, agent-ready!
 
 ---
 
-## 🌐 Publish to RapidAPI Hub (3 Steps)
-1. Go to [RapidAPI Studio](https://rapidapi.com/studio).
-2. Click **Create New API** -> **Import from OpenAPI Spec**.
-3. Upload [`openapi.json`](./openapi.json), set your upstream URL to `https://ai-shield-gateway-7zlt.onrender.com`, configure your pricing tiers ($0 free tier with 50 calls, $19 Pro tier with 2,500 calls), and hit **Publish**!
+## 🌐 Live RapidAPI Hub & x402 Bazaar Discovery
+
+- **RapidAPI Hub (Web2 / Credit Card):** Subscribe and test in the live Playground at https://rapidapi.com/JoshDuncan-3Tl1QLZ2t/api/ai-shield-gateway
+- **x402 Base Mainnet (Autonomous Agents / USDC):** Every `POST /v1/*` route emits x402 v2 `PAYMENT-REQUIRED` headers with `extensions.bazaar` JSON schemas on `eip155:8453` (`$0.05` USDC per call, gasless EIP-3009 signing for buyers via Coinbase CDP facilitator).
+- **Verify / Trigger Bazaar Indexing Locally:**
+  ```bash
+  npm run bazaar:check    # Free: verify live 402 + extensions.bazaar on all standalone routes
+  npm run bazaar:dry-run  # Free: verify EIP-3009 payment signing locally (no tx sent)
+  npm run bazaar:settle   # Paid ($0.05 Base USDC, $0 ETH gas): settle 1 call via CDP facilitator
+  npm run bazaar:verify   # Free: check whether CDP Bazaar has indexed the gateway
+  ```
+  For `npm run bazaar:settle`, place `BUYER_PRIVATE_KEY=0x...` in your local `.env` (gitignored; never commit or share keys).

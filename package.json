@@ -7,7 +7,11 @@
   "scripts": {
     "start": "node src/server.mjs",
     "dev": "node --watch src/server.mjs",
-    "test": "node test/web_extractor.test.mjs && node test/solidity_scanner.test.mjs && node test/deposit_verifier.test.mjs && node test/api.test.mjs"
+    "test": "node test/web_extractor.test.mjs && node test/solidity_scanner.test.mjs && node test/deposit_verifier.test.mjs && node test/api.test.mjs",
+    "bazaar:check": "node scripts/trigger-bazaar-index.mjs --check --all",
+    "bazaar:dry-run": "node scripts/trigger-bazaar-index.mjs --dry-run",
+    "bazaar:settle": "node scripts/trigger-bazaar-index.mjs --settle",
+    "bazaar:verify": "node scripts/trigger-bazaar-index.mjs --verify-bazaar"
   },
   "keywords": [
     "pii",
