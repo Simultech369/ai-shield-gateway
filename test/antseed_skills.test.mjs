@@ -147,7 +147,23 @@ async function runTests() {
       adminAuth
     );
     assert.equal(badDepRes.status, 400);
-    console.log("✔ shield-deposit-verify validates Base USDC deposits and fails closed on invalid JSON");
+
+    // Antseed ModelHealthChecker 1-token 'ping' probe passes with verified=false readiness pong
+    const pingRes = await req(
+      "POST",
+      "/v1/chat/completions",
+      {
+        model: "shield-deposit-verify",
+        max_tokens: 1,
+        messages: [{ role: "user", content: "ping" }],
+      },
+      adminAuth
+    );
+    assert.equal(pingRes.status, 200);
+    assert.equal(pingRes.data.choices[0].message.content, "pong");
+    assert.equal(pingRes.data.skill_receipt.verified, false);
+    assert.equal(pingRes.data.skill_receipt.verdict, "HEALTH_CHECK_READY");
+    console.log("✔ shield-deposit-verify validates Base USDC deposits, answers Antseed ping health probes, and fails closed on invalid JSON");
 
     // 5. council-code-review catches critical CWE + anti-wrapper issues and passes clean code
     const revBadRes = await req(

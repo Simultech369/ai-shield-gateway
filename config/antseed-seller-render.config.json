@@ -1,0 +1,73 @@
+{
+  "identity": {
+    "displayName": "Simultech369 AI Shield"
+  },
+  "seller": {
+    "maxConcurrentBuyers": 8,
+    "healthCheck": {
+      "enabled": true,
+      "intervalMs": 300000,
+      "failureThreshold": 3
+    },
+    "providers": {
+      "ai-shield-skills": {
+        "plugin": "openai",
+        "baseUrl": "https://ai-shield-gateway-7zlt.onrender.com",
+        "apiKeyEnv": "AI_SHIELD_API_KEY",
+        "defaults": {
+          "inputUsdPerMillion": 2.0,
+          "outputUsdPerMillion": 6.0
+        },
+        "services": {
+          "shield-solidity-audit": {
+            "categories": ["coding", "finance"],
+            "pricing": {
+              "inputUsdPerMillion": 2.0,
+              "outputUsdPerMillion": 6.0
+            },
+            "capabilities": {
+              "contextWindow": 64000,
+              "inputs": ["text"],
+              "outputs": ["text"],
+              "structuredOutput": true
+            }
+          },
+          "shield-deposit-verify": {
+            "categories": ["finance"],
+            "pricing": {
+              "inputUsdPerMillion": 2.0,
+              "outputUsdPerMillion": 6.0
+            },
+            "capabilities": {
+              "contextWindow": 64000,
+              "inputs": ["text"],
+              "outputs": ["text"],
+              "structuredOutput": true
+            }
+          },
+          "council-code-review": {
+            "categories": ["coding"],
+            "pricing": {
+              "inputUsdPerMillion": 2.0,
+              "outputUsdPerMillion": 6.0
+            },
+            "capabilities": {
+              "contextWindow": 64000,
+              "inputs": ["text"],
+              "outputs": ["text"],
+              "structuredOutput": true
+            }
+          }
+        }
+      }
+    }
+  },
+  "payments": {
+    "crypto": {
+      "chainId": "base-mainnet",
+      "rpcUrl": "https://mainnet.base.org"
+    },
+    "minBudgetPerRequest": "10000",
+    "suggestedReserveAmount": "250000"
+  }
+}

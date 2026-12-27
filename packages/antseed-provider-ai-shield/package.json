@@ -5,6 +5,16 @@
   "type": "module",
   "main": "./src/index.mjs",
   "types": "./src/index.d.ts",
+  "files": [
+    "src/",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Simultech369/ai-shield-gateway.git",
+    "directory": "packages/antseed-provider-ai-shield"
+  },
+  "homepage": "https://github.com/Simultech369/ai-shield-gateway/tree/master/packages/antseed-provider-ai-shield",
   "exports": {
     ".": {
       "types": "./src/index.d.ts",

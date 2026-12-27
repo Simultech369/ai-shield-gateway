@@ -202,7 +202,9 @@ async function handleChatProxy(req, res) {
 
     // 0. Deterministic Antseed Skill Router (zero upstream LLM key required)
     if (DETERMINISTIC_SKILL_IDS.has(requestedModel)) {
-      const skillResult = executeDeterministicSkill(requestedModel, messages, prompt);
+      const skillResult = executeDeterministicSkill(requestedModel, messages, prompt, {
+        maxTokens: max_tokens,
+      });
       if (skillResult.receiptHash) {
         res.setHeader("X-AI-Shield-Skill", requestedModel);
         res.setHeader("X-AI-Shield-Receipt-Hash", skillResult.receiptHash);
