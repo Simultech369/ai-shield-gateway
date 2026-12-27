@@ -24,7 +24,7 @@ import {
   resolveFacilitatorSelection,
 } from "./middleware/paywall.mjs";
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 const OPENAPI_SPEC_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "openapi.json");
 let cachedOpenApiSpec = null;
 try {
