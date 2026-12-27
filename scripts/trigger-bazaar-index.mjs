@@ -74,6 +74,31 @@ const ROUTE_PAYLOADS = {
     code: "pragma solidity ^0.8.20;\ncontract Vault { function withdraw() public { require(tx.origin == msg.sender); } }",
     options: { strict: true },
   },
+  "/v1/verify-treasury-flow": {
+    chain_id: "8453",
+    asset: "USDC",
+    starting_balance_atomic: "100000000",
+    verified_onchain_inflow_atomic: "50000000",
+    events: [
+      {
+        id: "c1",
+        timestamp: "2026-12-25T10:00:00Z",
+        type: "credit",
+        from: "0x1111111111111111111111111111111111111111",
+        to: "0x2222222222222222222222222222222222222222",
+        amount_atomic: "50000000",
+      },
+      {
+        id: "w1",
+        timestamp: "2026-12-25T11:00:00Z",
+        type: "withdrawal",
+        from: "0x2222222222222222222222222222222222222222",
+        to: "0x3333333333333333333333333333333333333333",
+        amount_atomic: "25000000",
+        account_balance_before_atomic: "150000000",
+      },
+    ],
+  },
   "/v1/unmask": {
     text: "No surrogates present.",
     recovery_token: "",
@@ -94,7 +119,14 @@ function parseArgs(argv) {
     else if (token === "--settle") args.mode = "settle";
     else if (token === "--verify-bazaar") args.mode = "verify-bazaar";
     else if (token === "--all") {
-      args.routes = ["/v1/mask", "/v1/verify-deposit", "/v1/extract", "/v1/verify-citations", "/v1/scan-contract"];
+      args.routes = [
+        "/v1/mask",
+        "/v1/verify-deposit",
+        "/v1/verify-treasury-flow",
+        "/v1/extract",
+        "/v1/verify-citations",
+        "/v1/scan-contract",
+      ];
     } else if (token === "--route" && argv[i + 1]) {
       const r = argv[++i];
       args.routes = [r.startsWith("/") ? r : `/${r}`];
@@ -292,9 +324,16 @@ async function main() {
 
     const amountAtomic = BigInt(exactReq.amount || exactReq.maxAmountRequired || "0");
     console.log(`402 Challenge  : OK (x402 v${paymentRequired.x402Version})`);
+    console.log(`Resource URL   : ${paymentRequired.resource?.url || "(missing)"}`);
     console.log(`Network / Asset: ${exactReq.network} / ${exactReq.asset}`);
     console.log(`PayTo / Price  : ${exactReq.payTo} / $${formatUsdc(amountAtomic)} USDC`);
     console.log(`Bazaar Schema  : ${hasBazaar ? "PRESENT (valid extensions.bazaar)" : "MISSING"}`);
+
+    if (args.baseUrl.startsWith("https://") && !String(paymentRequired.resource?.url || "").startsWith("https://")) {
+      console.error(`Safety abort: HTTPS gateway emitted non-HTTPS resource.url (${paymentRequired.resource?.url}). Ensure Express trust proxy is enabled.`);
+      process.exitCode = 1;
+      continue;
+    }
 
     if (!hasBazaar) {
       console.error("Cannot trigger Bazaar indexing without extensions.bazaar.");

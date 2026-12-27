@@ -86,15 +86,17 @@ Every protected route fails closed on malformed input and emits tamper-evident S
 
 ---
 
-## Dual-Rail Monetization Architecture
+## Multi-Rail Monetization Architecture
 
 ```mermaid
 flowchart TB
     Caller["Caller (Human Dev, App, or Autonomous AI Agent)"]
     Caller -->|"Web2 API Key"| Rapid["Rail 1: RapidAPI Marketplace<br/>Credit card billing · X-RapidAPI-Proxy-Secret"]
     Caller -->|"HTTP 402 + EIP-3009 USDC"| X402["Rail 2: x402 v2 on Base Mainnet (eip155:8453)<br/>$0.05 USDC · Bazaar JSON schemas · CDP Facilitator"]
-    Rapid --> Engine["AI Shield Gateway Engine<br/>PII Proxy · Deposit Verifier · Solidity Linter · Extractor · Grounding"]
+    Caller -->|"P2P OpenAI Skills (Base USDC)"| Antseed["Rail 3: Antseed P2P Seller Plugin<br/>@simultech369/antseed-provider-ai-shield · 5 Skills"]
+    Rapid --> Engine["AI Shield Gateway Engine<br/>PII Proxy · Deposit Verifier · Treasury Guard · Solidity Linter · Extractor · Grounding"]
     X402 --> Engine
+    Antseed --> Engine
     Engine --> Receipt["Signed SHA-256 Evidence Receipt"]
 ```
 
@@ -116,7 +118,7 @@ flowchart TB
 - Autonomous AI agents (Coinbase AgentKit, LangChain, Eliza, `@x402/fetch`) discover schemas via Bazaar metadata, sign an exact Base Mainnet USDC EIP-3009 authorization (gasless for the buyer), attach `PAYMENT-SIGNATURE`, and `@x402/express` verifies and settles it via Coinbase CDP's managed x402 facilitator (`https://api.cdp.coinbase.com/platform/v2/x402`). The legacy direct `X-Payment-Tx` rail is disabled by default (opt-in via `LEGACY_TX_RAIL=1`).
 
 ### Rail 3: Antseed P2P Skill & Privacy Seller (`@simultech369/antseed-provider-ai-shield`)
-- `GET /v1/models` advertises 4 differentiated, OpenAI-compatible services that Antseed sellers can serve over Base USDC P2P channels (via [`packages/antseed-provider-ai-shield`](./packages/antseed-provider-ai-shield) wrapping `@antseed/provider-core`'s `BaseProvider`):
+- `GET /v1/models` advertises 5 differentiated, OpenAI-compatible services that Antseed sellers can serve over Base USDC P2P channels (via [`packages/antseed-provider-ai-shield`](./packages/antseed-provider-ai-shield) wrapping `@antseed/provider-core`'s `BaseProvider`):
   - **`shield-pii-chat`** — zero-leak AES-256-GCM PII-masked LLM completions + SHA-256 receipt
   - **`shield-solidity-audit`** — deterministic linear-time Solidity & deposit-invariant audit + SHA-256 receipt (no upstream LLM key needed)
   - **`shield-deposit-verify`** — fail-closed Base/ETH USDC & cbBTC deposit receipt verifier + SHA-256 receipt (no upstream LLM key needed)

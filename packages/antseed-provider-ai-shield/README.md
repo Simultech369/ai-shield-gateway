@@ -9,6 +9,7 @@ Differentiated **Antseed seller provider plugin** wrapping `@antseed/provider-co
 | `shield-pii-chat` | `openai-chat-completions` | Zero-leak AES-256-GCM PII-masked LLM completions + SHA-256 receipt | Yes (`AI_SHIELD_DOWNSTREAM_API_KEY` or gateway `OPENAI_API_KEY`) |
 | `shield-solidity-audit` | `openai-chat-completions` | Linear-time Solidity & deposit-invariant scanner + remediation + SHA-256 receipt | **No (100% deterministic)** |
 | `shield-deposit-verify` | `openai-chat-completions` | Fail-closed Base/ETH USDC (6 dec) & cbBTC (8 dec) deposit verifier + SHA-256 receipt | **No (100% deterministic)** |
+| `shield-treasury-guard` | `openai-chat-completions` | Layer 2 stateful rehearsal & 99%-drain velocity circuit breaker + SHA-256 receipt | **No (100% deterministic)** |
 | `council-code-review` | `openai-chat-completions` | CouncilEngine-aligned offline AST/CWE & anti-wrapper static review + SHA-256 receipt | **No (100% deterministic)** |
 
 ## Install into Antseed CLI

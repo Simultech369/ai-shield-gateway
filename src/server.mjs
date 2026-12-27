@@ -1,6 +1,9 @@
 import express from "express";
 import cors from "cors";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { PiiSafeInferenceProxy, verifyPiiInferenceProxyReceipt } from "./engine/pii_safe_inference_proxy.mjs";
 import { CitationGroundingVerifier } from "./engine/citation_grounding_verifier.mjs";
 import { extractUrlToMarkdown } from "./engine/web_extractor.mjs";
@@ -22,6 +25,13 @@ import {
 } from "./middleware/paywall.mjs";
 
 const VERSION = "1.2.0";
+const OPENAPI_SPEC_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "openapi.json");
+let cachedOpenApiSpec = null;
+try {
+  cachedOpenApiSpec = JSON.parse(fs.readFileSync(OPENAPI_SPEC_PATH, "utf8"));
+} catch {
+  cachedOpenApiSpec = null;
+}
 
 const UPSTREAM_PROVIDER_URLS = Object.freeze({
   openai: "https://api.openai.com/v1/chat/completions",
@@ -34,6 +44,9 @@ function bodyObject(req) {
 
 export function createApp(options = {}) {
   const app = express();
+  // Trust single reverse-proxy hop (Render TLS edge) so req.protocol resolves to "https"
+  // and @x402/express emits canonical https:// resource.url in PAYMENT-REQUIRED / Bazaar.
+  app.set("trust proxy", 1);
   const piiProxy = new PiiSafeInferenceProxy();
 
   const payee = options.payee || process.env.BASE_PAYEE_ADDRESS || DEFAULT_PAYEE;
@@ -97,6 +110,14 @@ export function createApp(options = {}) {
       object: "list",
       data: ANTSEED_SKILL_MODELS,
     });
+  });
+
+  // 2c. OpenAPI 3.0.3 Specification (unauthenticated)
+  app.get("/openapi.json", (req, res) => {
+    if (!cachedOpenApiSpec) {
+      return res.status(404).json({ error: "OpenAPI specification not available." });
+    }
+    return res.json(cachedOpenApiSpec);
   });
 
   // Attach Paywall Middleware

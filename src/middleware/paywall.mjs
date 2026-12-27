@@ -194,7 +194,8 @@ export const PROTECTED_ROUTES = [
           url: "https://example.com",
           title: "Example Domain",
           markdown: "# Example Domain",
-          char_count: 16,
+          word_count: 2,
+          estimated_tokens: 4,
           content_sha256: "<sha256>",
         },
         schema: {
@@ -204,7 +205,8 @@ export const PROTECTED_ROUTES = [
             url: { type: "string" },
             title: { type: "string" },
             markdown: { type: "string" },
-            char_count: { type: "number" },
+            word_count: { type: "number" },
+            estimated_tokens: { type: "number" },
             content_sha256: { type: "string" },
           },
           required: ["success", "url", "markdown"],
@@ -281,7 +283,7 @@ export const PROTECTED_ROUTES = [
           success: true,
           security_score: 75,
           posture: "FAIL_HIGH_RISK",
-          issues: [{ id: "SWC-115", severity: "HIGH", title: "Authorization through tx.origin" }],
+          issues: [{ rule_id: "TX_ORIGIN_USAGE", severity: "HIGH", title: "Authorization through tx.origin" }],
           receipt: { evidence_sha256: "<sha256>" },
         },
         schema: {

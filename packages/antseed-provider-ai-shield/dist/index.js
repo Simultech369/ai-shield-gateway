@@ -8,6 +8,7 @@
  *  - shield-pii-chat        : Zero-leak AES-256-GCM PII-masked LLM completions
  *  - shield-solidity-audit  : Linear-time Solidity & deposit-invariant scanner + SHA-256 receipt
  *  - shield-deposit-verify  : Fail-closed Base/ETH USDC & cbBTC deposit receipt verifier
+ *  - shield-treasury-guard  : Layer 2 stateful rehearsal & 99%-drain velocity circuit breaker
  *  - council-code-review    : CouncilEngine offline AST/CWE & anti-wrapper static review
  *
  * Compatibility notes for Antseed CLI (`apps/cli/src/plugins/loader.ts` & `seller/start.ts`):
@@ -23,6 +24,7 @@ export const DEFAULT_AI_SHIELD_SERVICES = Object.freeze([
   "shield-pii-chat",
   "shield-solidity-audit",
   "shield-deposit-verify",
+  "shield-treasury-guard",
   "council-code-review",
 ]);
 

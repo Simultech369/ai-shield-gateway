@@ -129,15 +129,24 @@ async function runTests() {
       assert.equal(root.data.monetization.x402_base.network, "eip155:8453");
       assert.equal(root.data.monetization.x402_base.bazaar_discovery, true);
       assert.equal(root.data.monetization.x402_base.builder_code, "bc_test_ai_shield");
-      console.log("✔ GET /health and GET / return 200 OK with wallet #15 metadata");
+      const specRes = await request("GET", "/openapi.json");
+      assert.equal(specRes.status, 200);
+      assert.equal(specRes.data.openapi, "3.0.3");
+      assert.ok(specRes.data.paths["/v1/verify-treasury-flow"]);
+      console.log("✔ GET /health, GET /, and GET /openapi.json return 200 OK with wallet #15 metadata");
     }
 
     // 2. Unauthenticated request triggers official @x402/express v2 HTTP 402 Payment Required
     let paymentRequiredPayload;
     {
-      const res = await request("POST", "/v1/mask", {
-        text: "My email is alice@example.com",
-      });
+      const res = await request(
+        "POST",
+        "/v1/mask",
+        {
+          text: "My email is alice@example.com",
+        },
+        { "x-forwarded-proto": "https" }
+      );
       assert.equal(res.status, 402);
       assert.equal(res.headers["x-accept-currency"], "USDC");
       assert.equal(res.headers["x-pay-to"], EXPECTED_PAYEE);
@@ -147,6 +156,10 @@ async function runTests() {
       assert(encodedHeader, "Expected standard x402 v2 PAYMENT-REQUIRED header");
       paymentRequiredPayload = JSON.parse(Buffer.from(encodedHeader, "base64").toString("utf8"));
       assert.equal(paymentRequiredPayload.x402Version, 2);
+      assert.ok(
+        String(paymentRequiredPayload.resource?.url || "").startsWith("https://"),
+        `Expected canonical https:// resource.url behind TLS proxy, got ${paymentRequiredPayload.resource?.url}`
+      );
       assert.equal(paymentRequiredPayload.accepts[0].scheme, "exact");
       assert.equal(paymentRequiredPayload.accepts[0].network, "eip155:8453");
       assert.equal(paymentRequiredPayload.accepts[0].payTo, EXPECTED_PAYEE);

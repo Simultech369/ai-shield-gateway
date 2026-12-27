@@ -118,6 +118,7 @@ async function runTests() {
     "shield-pii-chat",
     "shield-solidity-audit",
     "shield-deposit-verify",
+    "shield-treasury-guard",
     "council-code-review",
   ]);
 

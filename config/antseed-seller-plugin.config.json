@@ -45,6 +45,19 @@
               "structuredOutput": true
             }
           },
+          "shield-treasury-guard": {
+            "categories": ["finance"],
+            "pricing": {
+              "inputUsdPerMillion": 2.0,
+              "outputUsdPerMillion": 6.0
+            },
+            "capabilities": {
+              "contextWindow": 64000,
+              "inputs": ["text"],
+              "outputs": ["text"],
+              "structuredOutput": true
+            }
+          },
           "council-code-review": {
             "categories": ["coding"],
             "pricing": {
