@@ -181,10 +181,61 @@ app.post("/v1/unmask", (req, res) => {
   }
 });
 
+function sendOpenAiSseCompletion(res, completionPayload) {
+  if (res.writableEnded || res.destroyed || res.headersSent) {
+    return res;
+  }
+  const content = completionPayload?.choices?.[0]?.message?.content ?? "";
+  const id = completionPayload.id || `chatcmpl-${crypto.randomUUID().slice(0, 8)}`;
+  const created = completionPayload.created || Math.floor(Date.now() / 1000);
+  const model = completionPayload.model || "shield-pii-chat";
+
+  res.status(200);
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+
+  const chunk1 = {
+    id,
+    object: "chat.completion.chunk",
+    created,
+    model,
+    choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
+  };
+  const chunk2 = {
+    id,
+    object: "chat.completion.chunk",
+    created,
+    model,
+    choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+  };
+
+  res.write(`data: ${JSON.stringify(chunk1)}\n\n`);
+  res.write(`data: ${JSON.stringify(chunk2)}\n\n`);
+
+  if (completionPayload.usage) {
+    const usageChunk = {
+      id,
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [],
+      usage: completionPayload.usage,
+      ...(completionPayload.skill_receipt ? { skill_receipt: completionPayload.skill_receipt } : {}),
+      ...(completionPayload.pii_shield ? { pii_shield: completionPayload.pii_shield } : {}),
+    };
+    res.write(`data: ${JSON.stringify(usageChunk)}\n\n`);
+  }
+
+  res.write("data: [DONE]\n\n");
+  return res.end();
+}
+
 // 5. POST /v1/chat/completions & POST /v1/proxy - Drop-in LLM Privacy Proxy
 async function handleChatProxy(req, res) {
   try {
-    const { messages, prompt, model, provider, provider_url, mock_completion, temperature, max_tokens } = bodyObject(req);
+    const { messages, prompt, model, provider, provider_url, mock_completion, temperature, max_tokens, stream } = bodyObject(req);
+    const wantsStream = stream === true;
 
     if (!messages && !prompt) {
       return res.status(400).json({
@@ -208,6 +259,9 @@ async function handleChatProxy(req, res) {
       if (skillResult.receiptHash) {
         res.setHeader("X-AI-Shield-Skill", requestedModel);
         res.setHeader("X-AI-Shield-Receipt-Hash", skillResult.receiptHash);
+      }
+      if (wantsStream && skillResult.status === 200) {
+        return sendOpenAiSseCompletion(res, skillResult.body);
       }
       return res.status(skillResult.status).json(skillResult.body);
     }
@@ -264,6 +318,7 @@ async function handleChatProxy(req, res) {
             "Authorization": `Bearer ${downstreamKey}`,
           },
           body: JSON.stringify(upstreamPayload),
+          signal: AbortSignal.timeout(60_000),
         });
 
         if (!upstreamRes.ok) {
@@ -298,8 +353,8 @@ async function handleChatProxy(req, res) {
     res.setHeader("X-PII-Shield-Entities-Masked", session.totalEntitiesMasked);
     res.setHeader("X-PII-Shield-Receipt-Hash", receipt.evidence_sha256);
 
-    // Format standard OpenAI chat completion response
-    return res.json({
+    // Format standard OpenAI chat completion response (buffered JSON or SSE stream)
+    const responsePayload = {
       id: `chatcmpl-pii-${crypto.randomUUID().slice(0, 8)}`,
       object: "chat.completion",
       created: Math.floor(Date.now() / 1000),
@@ -324,7 +379,12 @@ async function handleChatProxy(req, res) {
         breakdown: session.categoryCounts,
         receipt,
       },
-    });
+    };
+
+    if (wantsStream) {
+      return sendOpenAiSseCompletion(res, responsePayload);
+    }
+    return res.json(responsePayload);
   } catch (err) {
     if (!res.headersSent) {
       return res.status(500).json({ error: "Chat proxy execution failed." });

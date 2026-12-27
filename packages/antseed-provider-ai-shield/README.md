@@ -11,23 +11,53 @@ Differentiated **Antseed seller provider plugin** wrapping `@antseed/provider-co
 | `shield-deposit-verify` | `openai-chat-completions` | Fail-closed Base/ETH USDC (6 dec) & cbBTC (8 dec) deposit verifier + SHA-256 receipt | **No (100% deterministic)** |
 | `council-code-review` | `openai-chat-completions` | CouncilEngine-aligned offline AST/CWE & anti-wrapper static review + SHA-256 receipt | **No (100% deterministic)** |
 
-## Environment Configuration
+## Install into Antseed CLI
 
 ```bash
-AI_SHIELD_BASE_URL=https://ai-shield-gateway-7zlt.onrender.com
-AI_SHIELD_API_KEY=<your_gateway_admin_api_key_or_rapidapi_secret>
-AI_SHIELD_AUTH_HEADER=authorization
-# Optional (only needed for shield-pii-chat if not set on the gateway):
-AI_SHIELD_DOWNSTREAM_API_KEY=<openai_or_groq_key>
-ANTSEED_ALLOWED_SERVICES=shield-pii-chat,shield-solidity-audit,shield-deposit-verify,council-code-review
+cd ~/.antseed/plugins
+npm install --ignore-scripts @simultech/antseed-provider-ai-shield
 ```
 
-## Zero-Plugin Immediate Seller Mode
+*(Note: Antseed CLI loads third-party plugins from `~/.antseed/plugins/node_modules/<pkg>/dist/index.js` and passes `config.json`'s `baseUrl` and `apiKeyEnv` automatically.)*
 
-Even before publishing this package to npm, any Antseed seller can immediately point Antseed's built-in `provider-openai` plugin at `https://ai-shield-gateway-7zlt.onrender.com` with `OPENAI_API_KEY=<your_gateway_ADMIN_API_KEY>` and advertise the 4 skill services via `ANTSEED_ALLOWED_SERVICES`.
+## Seller Configuration (`~/.antseed/config.json`)
 
-## Run Tests
+```json
+{
+  "seller": {
+    "providers": {
+      "ai-shield": {
+        "plugin": "@simultech/antseed-provider-ai-shield",
+        "baseUrl": "https://ai-shield-gateway-7zlt.onrender.com",
+        "apiKeyEnv": "AI_SHIELD_API_KEY",
+        "defaults": { "inputUsdPerMillion": 2.0, "outputUsdPerMillion": 6.0 },
+        "services": {
+          "shield-solidity-audit": { "categories": ["coding", "finance"] },
+          "shield-deposit-verify": { "categories": ["finance"] },
+          "council-code-review": { "categories": ["coding"] }
+        }
+      }
+    }
+  }
+}
+```
+
+Then export your gateway key and start the seller:
 
 ```bash
+export AI_SHIELD_API_KEY="<your_gateway_ADMIN_API_KEY>"
+antseed seller start
+```
+
+## Optional Environment Overrides
+
+- `AI_SHIELD_BASE_URL` — Overrides `baseUrl` (default: `https://ai-shield-gateway-7zlt.onrender.com`; must use `https://` for remote hosts)
+- `AI_SHIELD_AUTH_HEADER` — Defaults to `authorization` (Bearer token for `ADMIN_API_KEY`); set to `x-rapidapi-proxy-secret` if authenticating via RapidAPI secret
+- `AI_SHIELD_DOWNSTREAM_API_KEY` — Optional OpenAI/Groq key forwarded via `x-downstream-api-key` for `shield-pii-chat`
+
+## Build & Test
+
+```bash
+npm run build
 npm test
 ```

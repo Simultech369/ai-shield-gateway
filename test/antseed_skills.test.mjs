@@ -203,6 +203,47 @@ async function runTests() {
     assert.ok(elapsedMs < 250, `Expected linear-time ReDoS scan <250ms, took ${elapsedMs}ms`);
     console.log(`✔ council-code-review adversarial single-line ReDoS guard passed (${elapsedMs}ms)`);
 
+    // 7. OpenAI SSE streaming (stream: true) on deterministic skills and shield-pii-chat
+    const sseSol = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...adminAuth },
+      body: JSON.stringify({
+        model: "shield-solidity-audit",
+        stream: true,
+        messages: [
+          {
+            role: "user",
+            content: "pragma solidity ^0.8.20; contract V { function w() public { require(tx.origin == msg.sender); } }",
+          },
+        ],
+      }),
+    });
+    assert.equal(sseSol.status, 200);
+    assert.ok((sseSol.headers.get("content-type") || "").includes("text/event-stream"));
+    assert.equal(sseSol.headers.get("x-ai-shield-skill"), "shield-solidity-audit");
+    const sseText = await sseSol.text();
+    assert.ok(sseText.includes('"object":"chat.completion.chunk"'));
+    assert.ok(sseText.includes("TX_ORIGIN_USAGE"));
+    assert.ok(sseText.includes('"usage":{"prompt_tokens":'));
+    assert.ok(sseText.includes("data: [DONE]\n\n"));
+
+    const ssePii = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...adminAuth },
+      body: JSON.stringify({
+        model: "shield-pii-chat",
+        stream: true,
+        messages: [{ role: "user", content: "Ping bob@example.com" }],
+        mock_completion: "Sent to {{SURROGATE_EMAIL_1}}.",
+      }),
+    });
+    assert.equal(ssePii.status, 200);
+    assert.ok((ssePii.headers.get("content-type") || "").includes("text/event-stream"));
+    const ssePiiText = await ssePii.text();
+    assert.ok(ssePiiText.includes("Sent to bob@example.com."));
+    assert.ok(ssePiiText.includes("data: [DONE]\n\n"));
+    console.log("✔ OpenAI SSE streaming (stream: true) emits spec-compliant chunks, usage, and [DONE]");
+
     console.log("ALL ANTSEED SKILL SERVICE TESTS PASSED CLEANLY!");
   } finally {
     server.close();

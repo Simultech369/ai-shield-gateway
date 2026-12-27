@@ -3,12 +3,15 @@
   "version": "0.1.0",
   "description": "Differentiated Antseed seller provider plugin for AI Shield Gateway & CouncilEngine deterministic security/privacy skills (paid in Base USDC)",
   "type": "module",
-  "main": "./src/index.mjs",
-  "types": "./src/index.d.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "files": [
-    "src/",
+    "dist/",
     "README.md"
   ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/Simultech369/ai-shield-gateway.git",
@@ -17,12 +20,14 @@
   "homepage": "https://github.com/Simultech369/ai-shield-gateway/tree/master/packages/antseed-provider-ai-shield",
   "exports": {
     ".": {
-      "types": "./src/index.d.ts",
-      "default": "./src/index.mjs"
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     }
   },
   "scripts": {
-    "test": "node test/index.test.mjs"
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && node test/index.test.mjs",
+    "prepack": "npm test"
   },
   "keywords": [
     "antseed",
@@ -37,8 +42,15 @@
   ],
   "author": "Simultech369",
   "license": "MIT",
+  "dependencies": {
+    "@antseed/provider-core": ">=0.2.0"
+  },
   "peerDependencies": {
-    "@antseed/node": ">=0.1.0",
-    "@antseed/provider-core": ">=0.1.0"
+    "@antseed/node": ">=0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@antseed/node": {
+      "optional": true
+    }
   }
 }

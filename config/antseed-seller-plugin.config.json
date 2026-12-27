@@ -19,18 +19,6 @@
           "outputUsdPerMillion": 6.0
         },
         "services": {
-          "shield-pii-chat": {
-            "categories": ["privacy"],
-            "pricing": {
-              "inputUsdPerMillion": 3.0,
-              "outputUsdPerMillion": 9.0
-            },
-            "capabilities": {
-              "contextWindow": 128000,
-              "inputs": ["text"],
-              "outputs": ["text"]
-            }
-          },
           "shield-solidity-audit": {
             "categories": ["coding", "finance"],
             "pricing": {

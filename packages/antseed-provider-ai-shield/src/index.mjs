@@ -9,6 +9,12 @@
  *  - shield-solidity-audit  : Linear-time Solidity & deposit-invariant scanner + SHA-256 receipt
  *  - shield-deposit-verify  : Fail-closed Base/ETH USDC & cbBTC deposit receipt verifier
  *  - council-code-review    : CouncilEngine offline AST/CWE & anti-wrapper static review
+ *
+ * Compatibility notes for Antseed CLI (`apps/cli/src/plugins/loader.ts` & `seller/start.ts`):
+ *  - Built to `dist/index.js` because Antseed's plugin loader imports `node_modules/<pkg>/dist/index.js`.
+ *  - Third-party plugins not in `PROVIDER_ENV_PREFIXES` receive `config.json` `baseUrl` and
+ *    `apiKeyEnv` as `OPENAI_BASE_URL` and `OPENAI_API_KEY`; this plugin accepts both
+ *    `AI_SHIELD_*` and `OPENAI_*` keys cleanly.
  */
 
 export const DEFAULT_AI_SHIELD_BASE_URL = "https://ai-shield-gateway-7zlt.onrender.com";
@@ -43,13 +49,36 @@ function parseJsonMap(raw, key) {
   return parsed;
 }
 
+function parseAliasMap(raw, key) {
+  const parsed = parseJsonMap(raw, key);
+  if (!parsed) return undefined;
+  const normalized = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    const cleanKey = k.trim().toLowerCase();
+    const cleanVal = typeof v === "string" ? v.trim() : String(v ?? "").trim();
+    if (cleanKey && cleanVal) {
+      normalized[cleanKey] = cleanVal;
+    }
+  }
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
 export function buildServiceApiProtocols(services) {
   if (!Array.isArray(services) || services.length === 0) return undefined;
   return Object.fromEntries(services.map((service) => [service, ["openai-chat-completions"]]));
 }
 
 export function buildAiShieldProviderConfig(config = {}) {
-  const baseUrl = (config.AI_SHIELD_BASE_URL || DEFAULT_AI_SHIELD_BASE_URL).replace(/\/+$/, "");
+  // OPENAI_BASE_URL / OPENAI_API_KEY are intentionally omitted from configSchema so
+  // Antseed's buildPluginConfig never scrapes global shell OPENAI_* vars; they only appear
+  // when explicitly injected from config.json's baseUrl / apiKeyEnv via mergeSellerRuntimeEnv.
+  // Therefore config.json (OPENAI_*) takes precedence over fallback shell AI_SHIELD_* vars.
+  const rawBaseUrl =
+    (config.OPENAI_BASE_URL && config.OPENAI_BASE_URL.trim()) ||
+    (config.AI_SHIELD_BASE_URL && config.AI_SHIELD_BASE_URL.trim()) ||
+    DEFAULT_AI_SHIELD_BASE_URL;
+  const baseUrl = rawBaseUrl.replace(/\/+$/, "");
+
   let parsedUrl;
   try {
     parsedUrl = new URL(baseUrl);
@@ -62,11 +91,13 @@ export function buildAiShieldProviderConfig(config = {}) {
   }
 
   const authHeaderName = (config.AI_SHIELD_AUTH_HEADER || "authorization").trim().toLowerCase();
-  const apiKey = (config.AI_SHIELD_API_KEY || "").trim();
+  const apiKey = (config.OPENAI_API_KEY || config.AI_SHIELD_API_KEY || "").trim();
   const downstreamApiKey = (config.AI_SHIELD_DOWNSTREAM_API_KEY || "").trim();
 
   if (!apiKey) {
-    throw new Error("AI_SHIELD_API_KEY is required (set to your gateway ADMIN_API_KEY or RAPIDAPI_PROXY_SECRET).");
+    throw new Error(
+      "AI_SHIELD_API_KEY (or config.json apiKeyEnv -> OPENAI_API_KEY) is required (set to your gateway ADMIN_API_KEY or RAPIDAPI_PROXY_SECRET)."
+    );
   }
 
   const authHeaderValue =
@@ -78,8 +109,33 @@ export function buildAiShieldProviderConfig(config = {}) {
     ? config.ANTSEED_ALLOWED_SERVICES.split(",").map((s) => s.trim()).filter(Boolean)
     : [...DEFAULT_AI_SHIELD_SERVICES];
 
+  const inputUsdPerMillion = parseNonNegativeNumber(
+    config.ANTSEED_INPUT_USD_PER_MILLION,
+    "ANTSEED_INPUT_USD_PER_MILLION",
+    2.0
+  );
+  const outputUsdPerMillion = parseNonNegativeNumber(
+    config.ANTSEED_OUTPUT_USD_PER_MILLION,
+    "ANTSEED_OUTPUT_USD_PER_MILLION",
+    6.0
+  );
+  const hasCachedInput =
+    config.ANTSEED_CACHED_INPUT_USD_PER_MILLION !== undefined &&
+    String(config.ANTSEED_CACHED_INPUT_USD_PER_MILLION).trim() !== "";
+  const cachedInputUsdPerMillion = hasCachedInput
+    ? parseNonNegativeNumber(
+        config.ANTSEED_CACHED_INPUT_USD_PER_MILLION,
+        "ANTSEED_CACHED_INPUT_USD_PER_MILLION",
+        inputUsdPerMillion
+      )
+    : undefined;
+
+  if (cachedInputUsdPerMillion !== undefined && cachedInputUsdPerMillion > inputUsdPerMillion) {
+    throw new Error("ANTSEED_CACHED_INPUT_USD_PER_MILLION must be less than or equal to ANTSEED_INPUT_USD_PER_MILLION");
+  }
+
   const servicePricing = parseJsonMap(config.ANTSEED_SERVICE_PRICING_JSON, "ANTSEED_SERVICE_PRICING_JSON");
-  const serviceRewriteMap = parseJsonMap(config.ANTSEED_SERVICE_ALIAS_MAP_JSON, "ANTSEED_SERVICE_ALIAS_MAP_JSON");
+  const serviceRewriteMap = parseAliasMap(config.ANTSEED_SERVICE_ALIAS_MAP_JSON, "ANTSEED_SERVICE_ALIAS_MAP_JSON");
   const serviceCapabilities = parseJsonMap(config.ANTSEED_SERVICE_CAPABILITIES_JSON, "ANTSEED_SERVICE_CAPABILITIES_JSON");
 
   const maxConcurrency = Number.parseInt(config.ANTSEED_MAX_CONCURRENCY ?? "4", 10);
@@ -97,8 +153,9 @@ export function buildAiShieldProviderConfig(config = {}) {
     services: allowedServices,
     pricing: {
       defaults: {
-        inputUsdPerMillion: parseNonNegativeNumber(config.ANTSEED_INPUT_USD_PER_MILLION, "ANTSEED_INPUT_USD_PER_MILLION", 2.0),
-        outputUsdPerMillion: parseNonNegativeNumber(config.ANTSEED_OUTPUT_USD_PER_MILLION, "ANTSEED_OUTPUT_USD_PER_MILLION", 6.0),
+        inputUsdPerMillion,
+        outputUsdPerMillion,
+        ...(cachedInputUsdPerMillion !== undefined ? { cachedInputUsdPerMillion } : {}),
       },
       ...(servicePricing ? { services: servicePricing } : {}),
     },
@@ -135,14 +192,14 @@ export function createAiShieldPlugin(providerCoreLoader = null) {
         type: "string",
         required: false,
         default: DEFAULT_AI_SHIELD_BASE_URL,
-        description: "AI Shield Gateway HTTPS base URL",
+        description: "AI Shield Gateway HTTPS base URL (falls back to OPENAI_BASE_URL from config.json)",
       },
       {
         key: "AI_SHIELD_API_KEY",
         label: "Gateway Auth Key",
         type: "secret",
-        required: true,
-        description: "Gateway ADMIN_API_KEY (or RAPIDAPI_PROXY_SECRET if using x-rapidapi-proxy-secret)",
+        required: false,
+        description: "Gateway ADMIN_API_KEY or RAPIDAPI_PROXY_SECRET (falls back to OPENAI_API_KEY from config.json apiKeyEnv)",
       },
       {
         key: "AI_SHIELD_AUTH_HEADER",
@@ -176,6 +233,13 @@ export function createAiShieldPlugin(providerCoreLoader = null) {
         description: "Default output price in USD per 1M tokens",
       },
       {
+        key: "ANTSEED_CACHED_INPUT_USD_PER_MILLION",
+        label: "Cached Input Price ($ / 1M tokens)",
+        type: "number",
+        required: false,
+        description: "Optional cached input price in USD per 1M tokens (must be <= input price)",
+      },
+      {
         key: "ANTSEED_MAX_CONCURRENCY",
         label: "Max Concurrency",
         type: "number",
@@ -204,6 +268,13 @@ export function createAiShieldPlugin(providerCoreLoader = null) {
         type: "string",
         required: false,
         description: "Optional public service ID -> upstream model rewrite map",
+      },
+      {
+        key: "ANTSEED_SERVICE_CAPABILITIES_JSON",
+        label: "Service Capabilities JSON",
+        type: "string",
+        required: false,
+        description: "Optional per-service capability hints JSON",
       },
     ],
 
