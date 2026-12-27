@@ -12,7 +12,7 @@ import defaultPlugin, {
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 async function runTests() {
-  console.log("=== Testing @simultech/antseed-provider-ai-shield Plugin (dist/index.js) ===");
+  console.log("=== Testing @simultech369/antseed-provider-ai-shield Plugin (dist/index.js) ===");
 
   // 0. dist/index.js exists (required by Antseed apps/cli/src/plugins/loader.ts:39)
   assert.ok(fs.existsSync(path.join(pkgRoot, "dist", "index.js")), "dist/index.js must exist for Antseed loader");
@@ -121,7 +121,7 @@ async function runTests() {
     "council-code-review",
   ]);
 
-  console.log("✔ All @simultech/antseed-provider-ai-shield dist/index.js plugin tests passed cleanly!");
+  console.log("✔ All @simultech369/antseed-provider-ai-shield dist/index.js plugin tests passed cleanly!");
 }
 
 runTests().catch((err) => {

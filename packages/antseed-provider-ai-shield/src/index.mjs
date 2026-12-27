@@ -1,5 +1,5 @@
 /**
- * @simultech/antseed-provider-ai-shield
+ * @simultech369/antseed-provider-ai-shield
  *
  * Differentiated Antseed seller provider plugin wrapping `@antseed/provider-core`'s
  * `BaseProvider` to sell receipt-backed privacy and deterministic security skills

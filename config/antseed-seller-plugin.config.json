@@ -11,7 +11,7 @@
     },
     "providers": {
       "ai-shield": {
-        "plugin": "@simultech/antseed-provider-ai-shield",
+        "plugin": "@simultech369/antseed-provider-ai-shield",
         "baseUrl": "https://ai-shield-gateway-7zlt.onrender.com",
         "apiKeyEnv": "AI_SHIELD_API_KEY",
         "defaults": {

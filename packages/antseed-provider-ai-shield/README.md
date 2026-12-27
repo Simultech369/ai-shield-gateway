@@ -1,4 +1,4 @@
-# `@simultech/antseed-provider-ai-shield`
+# `@simultech369/antseed-provider-ai-shield`
 
 Differentiated **Antseed seller provider plugin** wrapping `@antseed/provider-core`'s `BaseProvider` so sellers can monetize value-added privacy and deterministic verification skills for **Base USDC** over standard `openai-chat-completions` — instead of reselling naked API keys.
 
@@ -15,7 +15,7 @@ Differentiated **Antseed seller provider plugin** wrapping `@antseed/provider-co
 
 ```bash
 cd ~/.antseed/plugins
-npm install --ignore-scripts @simultech/antseed-provider-ai-shield
+npm install --ignore-scripts @simultech369/antseed-provider-ai-shield
 ```
 
 *(Note: Antseed CLI loads third-party plugins from `~/.antseed/plugins/node_modules/<pkg>/dist/index.js` and passes `config.json`'s `baseUrl` and `apiKeyEnv` automatically.)*
@@ -27,7 +27,7 @@ npm install --ignore-scripts @simultech/antseed-provider-ai-shield
   "seller": {
     "providers": {
       "ai-shield": {
-        "plugin": "@simultech/antseed-provider-ai-shield",
+        "plugin": "@simultech369/antseed-provider-ai-shield",
         "baseUrl": "https://ai-shield-gateway-7zlt.onrender.com",
         "apiKeyEnv": "AI_SHIELD_API_KEY",
         "defaults": { "inputUsdPerMillion": 2.0, "outputUsdPerMillion": 6.0 },
