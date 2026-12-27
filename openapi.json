@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "AI Shield Gateway API",
-    "description": "Zero-Leak PII Surrogate Shield, Drop-In OpenAI Privacy Proxy, Web Extractor, Cryptographic Grounding Verifier & Solidity Invariant Scanner with x402 Base Mainnet USDC & Bazaar Discovery.",
-    "version": "1.2.0",
+    "description": "Zero-Leak PII Surrogate Shield, Drop-In OpenAI Privacy Proxy, Web Extractor, Cryptographic Grounding Verifier, Solidity Invariant Scanner, EVM Deposit Verifier & Layer 2 Treasury Rehearsal/Drain Circuit Breaker with x402 Base Mainnet USDC & Bazaar Discovery.",
+    "version": "1.3.0",
     "contact": {
       "name": "Simultech AI Security",
       "url": "https://github.com/Simultech369"
@@ -27,6 +27,17 @@
         "responses": {
           "200": {
             "description": "Service is healthy"
+          }
+        }
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "summary": "List OpenAI-Compatible Skill Models",
+        "description": "Returns the 5 OpenAI-compatible differentiated skill service IDs (shield-pii-chat, shield-solidity-audit, shield-deposit-verify, council-code-review, shield-treasury-guard).",
+        "responses": {
+          "200": {
+            "description": "OpenAI-compatible list of available skill models"
           }
         }
       }
@@ -335,6 +346,71 @@
           },
           "400": {
             "description": "Missing or malformed parameters"
+          },
+          "402": {
+            "description": "Payment Required via RapidAPI or Base USDC x402 protocol"
+          }
+        }
+      }
+    },
+    "/v1/verify-treasury-flow": {
+      "post": {
+        "summary": "Layer 2 Treasury Rehearsal & 99%-Drain Velocity Circuit Breaker",
+        "description": "Fail-closed Layer 2 treasury flow guard enforcing BigInt onchain-delta conservation, single and cumulative split-sweep drain-ratio breakers, multi-day rehearsal detection across rotating addresses, and rapid multi-wallet fan-out HITL holds.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["events"],
+                "properties": {
+                  "chain_id": { "type": "string", "example": "8453" },
+                  "asset": { "type": "string", "example": "USDC" },
+                  "starting_balance_atomic": { "type": "string", "example": "100000000" },
+                  "verified_onchain_inflow_atomic": { "type": "string", "example": "50000000" },
+                  "policy": {
+                    "type": "object",
+                    "properties": {
+                      "max_drain_ratio_bps": { "type": "integer", "example": 9500 },
+                      "rehearsal_lookback_hours": { "type": "integer", "example": 168 },
+                      "max_unique_destinations": { "type": "integer", "example": 10 }
+                    }
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": { "type": "object" },
+                    "example": [
+                      {
+                        "id": "c1",
+                        "timestamp": "2026-12-25T10:00:00Z",
+                        "type": "credit",
+                        "from": "0x1111111111111111111111111111111111111111",
+                        "to": "0x2222222222222222222222222222222222222222",
+                        "amount_atomic": "50000000"
+                      },
+                      {
+                        "id": "w1",
+                        "timestamp": "2026-12-25T11:00:00Z",
+                        "type": "withdrawal",
+                        "from": "0x2222222222222222222222222222222222222222",
+                        "to": "0x3333333333333333333333333333333333333333",
+                        "amount_atomic": "25000000",
+                        "account_balance_before_atomic": "150000000"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Treasury flow verdict (ALLOW, HOLD_FOR_HITL_REVIEW, or HALT_CRITICAL_BREACH), conservation ledger, breaches, and signed SHA-256 receipt"
+          },
+          "400": {
+            "description": "Missing or malformed events/policy parameters"
           },
           "402": {
             "description": "Payment Required via RapidAPI or Base USDC x402 protocol"
