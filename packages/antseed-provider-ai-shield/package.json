@@ -1,0 +1,34 @@
+{
+  "name": "@simultech/antseed-provider-ai-shield",
+  "version": "0.1.0",
+  "description": "Differentiated Antseed seller provider plugin for AI Shield Gateway & CouncilEngine deterministic security/privacy skills (paid in Base USDC)",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.mjs"
+    }
+  },
+  "scripts": {
+    "test": "node test/index.test.mjs"
+  },
+  "keywords": [
+    "antseed",
+    "antseed-plugin",
+    "ai-shield-gateway",
+    "pii-masking",
+    "solidity-audit",
+    "deposit-verifier",
+    "council-engine",
+    "base",
+    "usdc"
+  ],
+  "author": "Simultech369",
+  "license": "MIT",
+  "peerDependencies": {
+    "@antseed/node": ">=0.1.0",
+    "@antseed/provider-core": ">=0.1.0"
+  }
+}

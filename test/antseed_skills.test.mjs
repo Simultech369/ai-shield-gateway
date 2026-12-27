@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { createApp } from "../src/server.mjs";
+import { BASE_USDC_CONTRACT, DEFAULT_PAYEE } from "../src/middleware/paywall.mjs";
+import { runCouncilCodeReview } from "../src/engine/antseed_skills.mjs";
+
+process.env.NODE_ENV = "test";
+process.env.RAPIDAPI_PROXY_SECRET = "test_rapidapi_secret_123";
+process.env.ADMIN_API_KEY = "test_admin_bearer_secret_456";
+process.env.SESSION_SECRET = "test_session_secret_at_least_32_bytes_long!";
+
+let server;
+let baseUrl;
+
+async function req(method, path, body = null, headers = {}) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json", ...headers },
+    body: body ? JSON.stringify(body) : null,
+  });
+  const data = await res.json();
+  return { status: res.status, headers: Object.fromEntries(res.headers.entries()), data };
+}
+
+async function runTests() {
+  console.log("=== Testing Antseed Skill Services & /v1/models ===");
+  const app = createApp({ syncFacilitatorOnStart: false });
+  server = app.listen(0);
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const adminAuth = { Authorization: "Bearer test_admin_bearer_secret_456" };
+
+  try {
+    // 1. GET /v1/models is unauthenticated and lists all 4 differentiated services
+    const modelsRes = await req("GET", "/v1/models");
+    assert.equal(modelsRes.status, 200);
+    assert.equal(modelsRes.data.object, "list");
+    const ids = modelsRes.data.data.map((m) => m.id);
+    assert.deepEqual(ids, [
+      "shield-pii-chat",
+      "shield-solidity-audit",
+      "shield-deposit-verify",
+      "council-code-review",
+    ]);
+    console.log("✔ GET /v1/models advertises all 4 Antseed skill service IDs without paywall friction");
+
+    // 2. shield-pii-chat routes through zero-leak PII proxy
+    const piiRes = await req(
+      "POST",
+      "/v1/chat/completions",
+      {
+        model: "shield-pii-chat",
+        messages: [{ role: "user", content: "Refund alice@acme.org right away." }],
+        mock_completion: "Refund queued for {{SURROGATE_EMAIL_1}}.",
+      },
+      adminAuth
+    );
+    assert.equal(piiRes.status, 200);
+    assert.equal(piiRes.data.choices[0].message.content, "Refund queued for alice@acme.org.");
+    assert.equal(piiRes.data.pii_shield.entities_masked, 1);
+    assert.ok(piiRes.data.pii_shield.receipt.evidence_sha256);
+    console.log("✔ shield-pii-chat masks egress, re-hydrates ingress, and emits SHA-256 receipt");
+
+    // 3. shield-solidity-audit runs deterministically with zero upstream LLM key
+    const solRes = await req(
+      "POST",
+      "/v1/chat/completions",
+      {
+        model: "shield-solidity-audit",
+        messages: [
+          {
+            role: "user",
+            content:
+              "Audit this:\n```solidity\npragma solidity ^0.8.20;\ncontract Vault { function withdraw() public { require(tx.origin == msg.sender); } }\n```",
+          },
+        ],
+      },
+      adminAuth
+    );
+    assert.equal(solRes.status, 200);
+    assert.equal(solRes.data.model, "shield-solidity-audit");
+    assert.equal(solRes.headers["x-ai-shield-skill"], "shield-solidity-audit");
+    assert.ok(solRes.headers["x-ai-shield-receipt-hash"]);
+    assert.ok(solRes.data.choices[0].message.content.includes("[HIGH] TX_ORIGIN_USAGE —"));
+    assert.ok(!solRes.data.choices[0].message.content.includes("undefined"));
+    assert.ok(solRes.data.skill_receipt.evidence_sha256);
+
+    // Empty fenced block returns HTTP 400 (never 500 which triggers Antseed failover)
+    const emptySolRes = await req(
+      "POST",
+      "/v1/chat/completions",
+      {
+        model: "shield-solidity-audit",
+        messages: [{ role: "user", content: "```solidity\n\n```" }],
+      },
+      adminAuth
+    );
+    assert.equal(emptySolRes.status, 400);
+    console.log("✔ shield-solidity-audit returns OpenAI-compatible completion + TX_ORIGIN_USAGE + SHA-256 receipt (400 on empty)");
+
+    // 4. shield-deposit-verify verifies Base Mainnet USDC deposit deterministically
+    const depositPayload = {
+      chain_id: "8453",
+      asset: "USDC",
+      expected_recipient: DEFAULT_PAYEE,
+      min_confirmations: 12,
+      current_block: 25000025,
+      receipt: {
+        transactionHash: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        blockNumber: "0x17d7840",
+        status: "0x1",
+        logs: [
+          {
+            address: BASE_USDC_CONTRACT,
+            logIndex: "0x0",
+            removed: false,
+            topics: [
+              "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+              "0x0000000000000000000000001111111111111111111111111111111111111111",
+              `0x000000000000000000000000${DEFAULT_PAYEE.slice(2).toLowerCase()}`,
+            ],
+            data: "0x00000000000000000000000000000000000000000000000000000000004c4b40",
+          },
+        ],
+      },
+    };
+    const depRes = await req(
+      "POST",
+      "/v1/chat/completions",
+      {
+        model: "shield-deposit-verify",
+        messages: [{ role: "user", content: "```json\n" + JSON.stringify(depositPayload) + "\n```" }],
+      },
+      adminAuth
+    );
+    assert.equal(depRes.status, 200);
+    assert.equal(depRes.headers["x-ai-shield-skill"], "shield-deposit-verify");
+    assert.ok(depRes.data.choices[0].message.content.includes("DEPOSIT_VERIFIED"));
+    assert.equal(depRes.data.skill_receipt.verdict, "DEPOSIT_VERIFIED");
+
+    // Malformed deposit JSON fails closed with 400
+    const badDepRes = await req(
+      "POST",
+      "/v1/chat/completions",
+      {
+        model: "shield-deposit-verify",
+        messages: [{ role: "user", content: "not valid json" }],
+      },
+      adminAuth
+    );
+    assert.equal(badDepRes.status, 400);
+    console.log("✔ shield-deposit-verify validates Base USDC deposits and fails closed on invalid JSON");
+
+    // 5. council-code-review catches critical CWE + anti-wrapper issues and passes clean code
+    const revBadRes = await req(
+      "POST",
+      "/v1/chat/completions",
+      {
+        model: "council-code-review",
+        messages: [
+          {
+            role: "user",
+            content:
+              "```python\nimport pickle, os\ndef handle(data, cmd):\n    obj = pickle.loads(data)\n    os.system(cmd)\n    try:\n        return obj\n    except Exception: pass\n```",
+          },
+        ],
+      },
+      adminAuth
+    );
+    assert.equal(revBadRes.status, 200);
+    assert.equal(revBadRes.data.skill_receipt.schema_version, "dizzy.council_review_receipt.v1");
+    assert.equal(revBadRes.data.skill_receipt.verdict, "REJECT_CRITICAL");
+    assert.ok(revBadRes.data.choices[0].message.content.includes("CWE-502"));
+    assert.ok(revBadRes.data.choices[0].message.content.includes("CWE-78"));
+    assert.ok(revBadRes.data.choices[0].message.content.includes("COUNCIL-AW-01"));
+
+    const revClean = runCouncilCodeReview("export function add(a, b) { return a + b; }\n");
+    assert.equal(revClean.verdict, "APPROVE_PROMOTION");
+    assert.equal(revClean.score, 100);
+    console.log("✔ council-code-review detects CWE-502/CWE-78/anti-wrapper issues and approves clean code");
+
+    // 6. Adversarial single-line ReDoS guards on council-code-review
+    const redosSql = "SELECT " + "${".repeat(50_000) + "\n";
+    const redosCatch = "catch(".repeat(25_000) + "\n";
+    const t0 = Date.now();
+    runCouncilCodeReview(redosSql);
+    runCouncilCodeReview(redosCatch);
+    const elapsedMs = Date.now() - t0;
+    assert.ok(elapsedMs < 250, `Expected linear-time ReDoS scan <250ms, took ${elapsedMs}ms`);
+    console.log(`✔ council-code-review adversarial single-line ReDoS guard passed (${elapsedMs}ms)`);
+
+    console.log("ALL ANTSEED SKILL SERVICE TESTS PASSED CLEANLY!");
+  } finally {
+    server.close();
+  }
+}
+
+runTests().catch((err) => {
+  console.error("Test failed:", err);
+  process.exit(1);
+});

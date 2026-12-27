@@ -6,6 +6,11 @@ import { CitationGroundingVerifier } from "./engine/citation_grounding_verifier.
 import { extractUrlToMarkdown } from "./engine/web_extractor.mjs";
 import { scanSolidityCode } from "./engine/solidity_scanner.mjs";
 import { verifyDepositReceipt } from "./engine/deposit_verifier.mjs";
+import {
+  ANTSEED_SKILL_MODELS,
+  DETERMINISTIC_SKILL_IDS,
+  executeDeterministicSkill,
+} from "./engine/antseed_skills.mjs";
 import { encryptSessionMap, decryptSessionMap, resolveSessionKey } from "./engine/session_crypto.mjs";
 import {
   createPaywallMiddleware,
@@ -57,7 +62,8 @@ export function createApp(options = {}) {
       tagline: "Zero-Leak PII Surrogate Shield, Web Extractor & Cryptographic Grounding Verifier",
       version: VERSION,
       monetization: {
-        rapidapi: "https://rapidapi.com/simultech/api/ai-shield-gateway",
+        rapidapi: "https://rapidapi.com/JoshDuncan-3Tl1QLZ2t/api/ai-shield-gateway",
+        antseed_skills: ANTSEED_SKILL_MODELS.map((m) => m.id),
         x402_base: {
           protocol: "x402-v2 (@x402/express)",
           facilitator: facilitatorMode,
@@ -70,7 +76,8 @@ export function createApp(options = {}) {
         },
       },
       endpoints: {
-        "POST /v1/chat/completions": "Drop-in OpenAI proxy. Egress PII masking, upstream forward, ingress re-hydration with cryptographic receipt",
+        "GET /v1/models": "OpenAI-compatible model/skill discovery (shield-pii-chat, shield-solidity-audit, shield-deposit-verify, council-code-review)",
+        "POST /v1/chat/completions": "Drop-in OpenAI privacy proxy + deterministic Antseed skill router (shield-pii-chat, shield-solidity-audit, shield-deposit-verify, council-code-review)",
         "POST /v1/proxy": "Alias for /v1/chat/completions with flexible provider options (OpenAI, Groq)",
         "POST /v1/mask": "Mask sensitive PII/secrets with reversible surrogates before LLM egress",
         "POST /v1/unmask": "Re-hydrate original entities in LLM completions via recovery token",
@@ -79,6 +86,14 @@ export function createApp(options = {}) {
         "POST /v1/scan-contract": "Solidity invariant, deposit-processing & security linter",
         "POST /v1/verify-deposit": "Deterministic fail-closed EVM ERC-20 deposit receipt verifier (USDC/cbBTC canonical contracts, decimals, reorg, ERC-721 spoof & replay guards)",
       },
+    });
+  });
+
+  // 2b. OpenAI-compatible Model & Antseed Skill Discovery (unauthenticated for seller health/discovery)
+  app.get("/v1/models", (req, res) => {
+    res.json({
+      object: "list",
+      data: ANTSEED_SKILL_MODELS,
     });
   });
 
@@ -183,6 +198,18 @@ async function handleChatProxy(req, res) {
       });
     }
 
+    const requestedModel = typeof model === "string" ? model.trim() : "";
+
+    // 0. Deterministic Antseed Skill Router (zero upstream LLM key required)
+    if (DETERMINISTIC_SKILL_IDS.has(requestedModel)) {
+      const skillResult = executeDeterministicSkill(requestedModel, messages, prompt);
+      if (skillResult.receiptHash) {
+        res.setHeader("X-AI-Shield-Skill", requestedModel);
+        res.setHeader("X-AI-Shield-Receipt-Hash", skillResult.receiptHash);
+      }
+      return res.status(skillResult.status).json(skillResult.body);
+    }
+
     const providerKey = typeof provider === "string" ? provider.trim().toLowerCase() : "openai";
     const targetUrl = UPSTREAM_PROVIDER_URLS[providerKey];
     if (!targetUrl) {
@@ -196,7 +223,10 @@ async function handleChatProxy(req, res) {
     const { maskedInput, session } = piiProxy.maskPrompt(inputToMask);
 
     let rawUpstreamCompletion = "";
-    let upstreamModel = model || "gpt-4o";
+    let upstreamModel =
+      requestedModel === "shield-pii-chat"
+        ? process.env.SHIELD_PII_CHAT_UPSTREAM_MODEL || "gpt-4o-mini"
+        : requestedModel || "gpt-4o";
 
     // 2. Handle Mock / Test Mode
     if (mock_completion) {

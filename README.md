@@ -114,6 +114,13 @@ flowchart TB
   ```
 - Autonomous AI agents (Coinbase AgentKit, LangChain, Eliza, `@x402/fetch`) discover schemas via Bazaar metadata, sign an exact Base Mainnet USDC EIP-3009 authorization (gasless for the buyer), attach `PAYMENT-SIGNATURE`, and `@x402/express` verifies and settles it via Coinbase CDP's managed x402 facilitator (`https://api.cdp.coinbase.com/platform/v2/x402`). The legacy direct `X-Payment-Tx` rail is disabled by default (opt-in via `LEGACY_TX_RAIL=1`).
 
+### Rail 3: Antseed P2P Skill & Privacy Seller (`@simultech/antseed-provider-ai-shield`)
+- `GET /v1/models` advertises 4 differentiated, OpenAI-compatible services that Antseed sellers can serve over Base USDC P2P channels (via [`packages/antseed-provider-ai-shield`](./packages/antseed-provider-ai-shield) wrapping `@antseed/provider-core`'s `BaseProvider`):
+  - **`shield-pii-chat`** — zero-leak AES-256-GCM PII-masked LLM completions + SHA-256 receipt
+  - **`shield-solidity-audit`** — deterministic linear-time Solidity & deposit-invariant audit + SHA-256 receipt (no upstream LLM key needed)
+  - **`shield-deposit-verify`** — fail-closed Base/ETH USDC & cbBTC deposit receipt verifier + SHA-256 receipt (no upstream LLM key needed)
+  - **`council-code-review`** — CouncilEngine-aligned offline CWE & anti-wrapper static review + SHA-256 receipt (no upstream LLM key needed)
+
 ---
 
 ## Quick Start
