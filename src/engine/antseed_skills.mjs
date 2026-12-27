@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { scanSolidityCode } from "./solidity_scanner.mjs";
 import { verifyDepositReceipt } from "./deposit_verifier.mjs";
+import { evaluateTreasuryFlowGuard } from "./treasury_flow_guard.mjs";
 
 export const ANTSEED_SKILL_MODELS = Object.freeze([
   {
@@ -31,12 +32,20 @@ export const ANTSEED_SKILL_MODELS = Object.freeze([
     category: "council-verifier",
     description: "CouncilEngine-aligned offline AST/CWE audit, anti-wrapper hygiene check, and typed SHA-256 review receipt",
   },
+  {
+    id: "shield-treasury-guard",
+    object: "model",
+    owned_by: "simultech369",
+    category: "treasury-circuit-breaker",
+    description: "Layer 2 stateful rehearsal & 99%-drain velocity circuit breaker enforcing onchain-delta conservation, drain-ratio HITL gates, and fan-out detection",
+  },
 ]);
 
 export const DETERMINISTIC_SKILL_IDS = new Set([
   "shield-solidity-audit",
   "shield-deposit-verify",
   "council-code-review",
+  "shield-treasury-guard",
 ]);
 
 const MAX_SKILL_INPUT_CHARS = 200_000;
@@ -402,6 +411,48 @@ export function executeDeterministicSkill(modelId, messages, prompt, options = {
         : result.findings.map(
             (f) => `- **[${f.severity}] ${f.id}${f.line ? ` (line ${f.line})` : ""} — ${f.title}**: ${f.remediation}`
           )),
+      "",
+      "```json",
+      JSON.stringify(result, null, 2),
+      "```",
+    ];
+    return {
+      status: 200,
+      receiptHash: result.receipt.evidence_sha256,
+      body: buildOpenAiCompletion(modelId, summaryLines.join("\n"), userText, result.receipt),
+    };
+  }
+
+  if (modelId === "shield-treasury-guard") {
+    const rawJson = extractCodeBlock(userText);
+    let payload;
+    try {
+      payload = JSON.parse(rawJson);
+    } catch {
+      return {
+        status: 400,
+        body: {
+          error:
+            "Skill 'shield-treasury-guard' expects a valid JSON treasury flow payload ({ chain_id, asset, verified_onchain_inflow_atomic, starting_balance_atomic, events: [...] }) in the user message.",
+        },
+      };
+    }
+    let result;
+    try {
+      result = evaluateTreasuryFlowGuard(payload);
+    } catch (err) {
+      return { status: 400, body: { error: err?.message || "Invalid treasury flow input." } };
+    }
+    const summaryLines = [
+      `## Layer 2 Treasury Rehearsal & Drain-Ratio Circuit Breaker`,
+      `- **Verdict:** \`${result.verdict}\` (\`hitl_required: ${result.hitl_required}\`, \`hitl_state: ${result.hitl_state}\`)`,
+      `- **Onchain Conservation:** \`${result.conservation.conserved}\` (unbacked credit excess: ${result.conservation.unbacked_credit_excess_atomic})`,
+      `- **Breaches:** ${result.breaches.length}`,
+      `- **Receipt SHA-256:** \`${result.receipt.evidence_sha256}\``,
+      "",
+      ...(result.breaches.length === 0
+        ? ["All conservation, drain-ratio, rehearsal, and fan-out invariants passed."]
+        : result.breaches.map((b) => `- **[${b.severity}] ${b.id} — ${b.title}**: ${b.detail}`)),
       "",
       "```json",
       JSON.stringify(result, null, 2),

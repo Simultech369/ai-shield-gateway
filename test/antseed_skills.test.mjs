@@ -39,8 +39,9 @@ async function runTests() {
       "shield-solidity-audit",
       "shield-deposit-verify",
       "council-code-review",
+      "shield-treasury-guard",
     ]);
-    console.log("✔ GET /v1/models advertises all 4 Antseed skill service IDs without paywall friction");
+    console.log("✔ GET /v1/models advertises all 5 Antseed skill service IDs without paywall friction");
 
     // 2. shield-pii-chat routes through zero-leak PII proxy
     const piiRes = await req(
@@ -243,6 +244,44 @@ async function runTests() {
     assert.ok(ssePiiText.includes("Sent to bob@example.com."));
     assert.ok(ssePiiText.includes("data: [DONE]\n\n"));
     console.log("✔ OpenAI SSE streaming (stream: true) emits spec-compliant chunks, usage, and [DONE]");
+
+    // 8. shield-treasury-guard Layer 2 rehearsal/drain-ratio skill + ping probe
+    const guardPing = await req(
+      "POST",
+      "/v1/chat/completions",
+      { model: "shield-treasury-guard", max_tokens: 1, messages: [{ role: "user", content: "ping" }] },
+      adminAuth
+    );
+    assert.equal(guardPing.status, 200);
+    assert.equal(guardPing.data.choices[0].message.content, "pong");
+
+    const guardRes = await req(
+      "POST",
+      "/v1/chat/completions",
+      {
+        model: "shield-treasury-guard",
+        messages: [
+          {
+            role: "user",
+            content: JSON.stringify({
+              chain_id: "8453",
+              asset: "USDC",
+              starting_balance_atomic: "100000000",
+              verified_onchain_inflow_atomic: "0",
+              events: [
+                { id: "p1", timestamp: "2026-12-23T08:00:00Z", type: "sweep", from: "0xa", to: "0xb", amount_atomic: "9900000", account_balance_before_atomic: "10000000" },
+                { id: "d1", timestamp: "2026-12-25T08:00:00Z", type: "sweep", from: "0xa", to: "0xb", amount_atomic: "99000000", account_balance_before_atomic: "100000000" },
+              ],
+            }),
+          },
+        ],
+      },
+      adminAuth
+    );
+    assert.equal(guardRes.status, 200);
+    assert.equal(guardRes.data.skill_receipt.verdict, "HALT_CRITICAL_BREACH");
+    assert.ok(guardRes.data.choices[0].message.content.includes("REHEARSAL_PATTERN_DETECTED"));
+    console.log("✔ shield-treasury-guard detects multi-day rehearsal + 99% drain and answers ping probes");
 
     console.log("ALL ANTSEED SKILL SERVICE TESTS PASSED CLEANLY!");
   } finally {

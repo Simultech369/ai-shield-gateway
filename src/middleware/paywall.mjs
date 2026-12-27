@@ -362,6 +362,68 @@ export const PROTECTED_ROUTES = [
       },
     },
   },
+  {
+    route: "POST /v1/verify-treasury-flow",
+    description: "Layer 2 stateful treasury rehearsal and 99%-drain velocity circuit breaker enforcing onchain-delta conservation, drain-ratio thresholds, multi-day rehearsal detection, and rapid multi-wallet fan-out HITL guards",
+    discovery: {
+      bodyType: "json",
+      input: {
+        chain_id: "8453",
+        asset: "USDC",
+        starting_balance_atomic: "100000000",
+        verified_onchain_inflow_atomic: "50000000",
+        events: [
+          {
+            id: "evt_1",
+            timestamp: "2026-12-25T10:00:00Z",
+            type: "withdrawal",
+            from: "0x1111111111111111111111111111111111111111",
+            to: "0x2222222222222222222222222222222222222222",
+            amount_atomic: "25000000",
+            account_balance_before_atomic: "150000000",
+          },
+        ],
+      },
+      inputSchema: {
+        type: "object",
+        properties: {
+          chain_id: { type: "string", description: "EVM chain ID (e.g. 8453 for Base Mainnet)" },
+          asset: { type: "string", description: "Asset symbol (e.g. USDC, CBBTC)" },
+          starting_balance_atomic: { type: "string", description: "Starting canonical treasury balance in atomic units" },
+          verified_onchain_inflow_atomic: { type: "string", description: "Verified onchain canonical inflow in atomic units" },
+          policy: { type: "object", description: "Optional thresholds (max_drain_ratio_bps, rehearsal_lookback_hours, max_unique_destinations)" },
+          events: { type: "array", description: "Chronological or unordered credit/withdrawal/sweep ledger events" },
+        },
+        required: ["events"],
+      },
+      output: {
+        example: {
+          success: true,
+          allowed: true,
+          verdict: "ALLOW",
+          hitl_required: false,
+          hitl_state: "resumed",
+          conservation: { conserved: true, unbacked_credit_excess_atomic: "0" },
+          breaches: [],
+          receipt: { schema_version: "dizzy.treasury_flow_guard_receipt.v1", verdict: "ALLOW", evidence_sha256: "<sha256>" },
+        },
+        schema: {
+          type: "object",
+          properties: {
+            success: { type: "boolean" },
+            allowed: { type: "boolean" },
+            verdict: { type: "string" },
+            hitl_required: { type: "boolean" },
+            hitl_state: { type: "string" },
+            conservation: { type: "object" },
+            breaches: { type: "array" },
+            receipt: { type: "object" },
+          },
+          required: ["success", "allowed", "verdict", "hitl_required", "conservation", "breaches", "receipt"],
+        },
+      },
+    },
+  },
 ];
 
 // Track settled and in-flight legacy direct-tx hashes to prevent double-spending / concurrent races

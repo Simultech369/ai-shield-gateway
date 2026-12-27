@@ -30,6 +30,7 @@ Every protected route fails closed on malformed input and emits tamper-evident S
 | `POST /v1/chat/completions` | Drop-in OpenAI privacy proxy | Masks PII on egress, forwards to allowlisted `openai`/`groq`, re-hydrates on ingress |
 | `POST /v1/proxy` | Prompt-string or messages privacy proxy | Same zero-leak boundary with cryptographic audit receipt |
 | `POST /v1/verify-deposit` | Deterministic EVM ERC-20 deposit verifier | BigInt-exact Base/ETH USDC (6 dec) & cbBTC (8 dec); blocks fake token logs, reverted txs, 4-topic ERC-721 spoofs, reorgs & replays |
+| `POST /v1/verify-treasury-flow` | Layer 2 rehearsal & 99%-drain circuit breaker | Onchain-delta conservation, drain-ratio HITL gate (`HOLD_FOR_HITL_REVIEW` / `HALT_CRITICAL_BREACH`), multi-day rehearsal & rapid multi-wallet fan-out guards |
 | `POST /v1/scan-contract` | Solidity invariant & deposit-bug linter | Linear-time balanced parser (~2 ms on 190 KB adversarial ReDoS inputs) |
 | `POST /v1/extract` | AI-agent Web-to-Markdown extractor | SSRF guard blocking private IPv4/IPv6/CGNAT, DNS rebinding, unsafe redirects & >2 MB payloads |
 | `POST /v1/verify-citations` | RAG citation grounding verifier | Verbatim verification against supplied `context_packets` (zero filesystem access by default) |
@@ -119,6 +120,7 @@ flowchart TB
   - **`shield-pii-chat`** — zero-leak AES-256-GCM PII-masked LLM completions + SHA-256 receipt
   - **`shield-solidity-audit`** — deterministic linear-time Solidity & deposit-invariant audit + SHA-256 receipt (no upstream LLM key needed)
   - **`shield-deposit-verify`** — fail-closed Base/ETH USDC & cbBTC deposit receipt verifier + SHA-256 receipt (no upstream LLM key needed)
+  - **`shield-treasury-guard`** — Layer 2 stateful rehearsal & 99%-drain velocity circuit breaker + SHA-256 receipt (no upstream LLM key needed)
   - **`council-code-review`** — CouncilEngine-aligned offline CWE & anti-wrapper static review + SHA-256 receipt (no upstream LLM key needed)
 
 ---

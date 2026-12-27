@@ -6,6 +6,7 @@ import { CitationGroundingVerifier } from "./engine/citation_grounding_verifier.
 import { extractUrlToMarkdown } from "./engine/web_extractor.mjs";
 import { scanSolidityCode } from "./engine/solidity_scanner.mjs";
 import { verifyDepositReceipt } from "./engine/deposit_verifier.mjs";
+import { evaluateTreasuryFlowGuard } from "./engine/treasury_flow_guard.mjs";
 import {
   ANTSEED_SKILL_MODELS,
   DETERMINISTIC_SKILL_IDS,
@@ -76,8 +77,8 @@ export function createApp(options = {}) {
         },
       },
       endpoints: {
-        "GET /v1/models": "OpenAI-compatible model/skill discovery (shield-pii-chat, shield-solidity-audit, shield-deposit-verify, council-code-review)",
-        "POST /v1/chat/completions": "Drop-in OpenAI privacy proxy + deterministic Antseed skill router (shield-pii-chat, shield-solidity-audit, shield-deposit-verify, council-code-review)",
+        "GET /v1/models": "OpenAI-compatible model/skill discovery (shield-pii-chat, shield-solidity-audit, shield-deposit-verify, council-code-review, shield-treasury-guard)",
+        "POST /v1/chat/completions": "Drop-in OpenAI privacy proxy + deterministic Antseed skill router (shield-pii-chat, shield-solidity-audit, shield-deposit-verify, council-code-review, shield-treasury-guard)",
         "POST /v1/proxy": "Alias for /v1/chat/completions with flexible provider options (OpenAI, Groq)",
         "POST /v1/mask": "Mask sensitive PII/secrets with reversible surrogates before LLM egress",
         "POST /v1/unmask": "Re-hydrate original entities in LLM completions via recovery token",
@@ -85,6 +86,7 @@ export function createApp(options = {}) {
         "POST /v1/verify-citations": "Verify RAG & LLM quote citations against ground-truth source text",
         "POST /v1/scan-contract": "Solidity invariant, deposit-processing & security linter",
         "POST /v1/verify-deposit": "Deterministic fail-closed EVM ERC-20 deposit receipt verifier (USDC/cbBTC canonical contracts, decimals, reorg, ERC-721 spoof & replay guards)",
+        "POST /v1/verify-treasury-flow": "Layer 2 stateful treasury rehearsal & 99%-drain velocity circuit breaker (onchain-delta conservation, drain-ratio HITL gate, multi-day rehearsal & fan-out detection)",
       },
     });
   });
@@ -470,6 +472,24 @@ app.post("/v1/verify-deposit", (req, res) => {
     return res.json(result);
   } catch (err) {
     return res.status(400).json({ success: false, error: err?.message || "Deposit verification failed" });
+  }
+});
+
+// 10. POST /v1/verify-treasury-flow - Layer 2 Stateful Rehearsal & 99%-Drain Circuit Breaker
+app.post("/v1/verify-treasury-flow", (req, res) => {
+  try {
+    const payload = bodyObject(req);
+    if (!Array.isArray(payload.events)) {
+      return res.status(400).json({
+        success: false,
+        error: "Missing required 'events' array.",
+      });
+    }
+
+    const result = evaluateTreasuryFlowGuard(payload);
+    return res.json(result);
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err?.message || "Treasury flow verification failed" });
   }
 });
 

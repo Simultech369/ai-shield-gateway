@@ -605,6 +605,28 @@ async function runTests() {
       assert.equal(depRes.data.verdict, "DEPOSIT_VERIFIED");
       assert.equal(depRes.data.total_amount_formatted, "5");
       console.log("✔ POST /v1/verify-deposit verifies canonical Base Mainnet USDC deposits end-to-end");
+
+      // 12. POST /v1/verify-treasury-flow (Layer 2 Rehearsal & Drain-Ratio Circuit Breaker)
+      const flowRes = await request(
+        "POST",
+        "/v1/verify-treasury-flow",
+        {
+          chain_id: "8453",
+          asset: "USDC",
+          starting_balance_atomic: "100000000",
+          verified_onchain_inflow_atomic: "10000000",
+          events: [
+            { id: "c1", timestamp: "2026-12-25T01:00:00Z", type: "credit", amount_atomic: "90000000" },
+            { id: "w1", timestamp: "2026-12-25T02:00:00Z", type: "sweep", from: "0xa", to: "0xb", amount_atomic: "99000000", account_balance_before_atomic: "100000000" },
+          ],
+        },
+        { "X-RapidAPI-Proxy-Secret": "test_rapidapi_secret_123" }
+      );
+      assert.equal(flowRes.status, 200);
+      assert.equal(flowRes.data.verdict, "HALT_CRITICAL_BREACH");
+      assert.equal(flowRes.data.hitl_required, true);
+      assert.equal(flowRes.data.conservation.conserved, false);
+      console.log("✔ POST /v1/verify-treasury-flow halts unbacked credits and 99%-drain sweeps end-to-end");
     }
 
     console.log("\nALL API, AES-256-GCM & @x402/express v2 TEST SUITES PASSED CLEANLY!");
