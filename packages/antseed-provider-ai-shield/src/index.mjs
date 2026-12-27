@@ -183,10 +183,10 @@ export function createAiShieldPlugin(providerCoreLoader = null) {
   return {
     name: "ai-shield",
     displayName: "AI Shield Gateway & Council Skills",
-    version: "0.1.0",
+    version: "0.1.1",
     type: "provider",
     description:
-      "Sell zero-leak PII-masked inference (shield-pii-chat) and deterministic Solidity, EVM deposit, and CouncilEngine review skills over Antseed.",
+      "Sell zero-leak PII-masked inference (shield-pii-chat) and deterministic Solidity, EVM deposit, Layer 2 treasury drain guard, and CouncilEngine review skills over Antseed.",
     configSchema: [
       {
         key: "AI_SHIELD_BASE_URL",
