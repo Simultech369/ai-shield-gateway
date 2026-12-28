@@ -125,6 +125,22 @@ flowchart TB
   - **`shield-treasury-guard`** — Layer 2 stateful rehearsal & 99%-drain velocity circuit breaker + SHA-256 receipt (no upstream LLM key needed)
   - **`council-code-review`** — CouncilEngine-aligned offline CWE & anti-wrapper static review + SHA-256 receipt (no upstream LLM key needed)
 
+### Rail 4: Zero-MCP-SDK Local & Remote MCP Server (`bin/ai-shield-mcp.mjs`)
+- Run `npm run mcp` (or configure `node bin/ai-shield-mcp.mjs` in Claude Desktop, Cursor, Windsurf, Cline, or Antigravity) to expose all **7 deterministic security & privacy tools** over stdio JSON-RPC 2.0 (`2025-03-26` & `2024-11-05`, zero external MCP SDK deps, auto-detecting NDJSON and `Content-Length` framing):
+  - `shield_mask_pii`, `shield_unmask_pii`, `shield_scan_solidity`, `shield_verify_deposit`, `shield_verify_treasury_flow`, `shield_verify_citations` (zero filesystem access), and `shield_council_review`
+- **Offline by default ($0, zero network egress, zero third-party runtime imports):** executes all 7 engines locally in-process.
+- **Opt-in Remote Gateway Mode:** set `AI_SHIELD_REMOTE_URL=https://ai-shield-gateway-7zlt.onrender.com` (plus `AI_SHIELD_API_KEY` or `AI_SHIELD_RAPIDAPI_SECRET`); enforces HTTPS + `redirect: "error"` and decodes `402` x402 challenges via `@simultech369/dizzy-control-plane` without auto-spending funds.
+```json
+{
+  "mcpServers": {
+    "ai-shield-gateway": {
+      "command": "node",
+      "args": ["/path/to/ai-shield-gateway/bin/ai-shield-mcp.mjs"]
+    }
+  }
+}
+```
+
 ---
 
 ## Quick Start
