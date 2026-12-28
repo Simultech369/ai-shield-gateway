@@ -22,6 +22,12 @@ import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import { x402Client, x402HTTPClient } from "@x402/core/client";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
+import {
+  BASE_MAINNET_NETWORK,
+  CANONICAL_USDC_BY_NETWORK,
+  createControlPlane,
+  inspectX402Challenge,
+} from "@simultech369/dizzy-control-plane";
 import { DEFAULT_PAYEE, BASE_USDC_CONTRACT } from "../src/middleware/paywall.mjs";
 
 const requireFromEvm = createRequire(import.meta.resolve("@x402/evm"));
@@ -174,10 +180,26 @@ function formatUsdc(atomic) {
   return frac ? `${whole}.${frac}` : `${whole}`;
 }
 
-function buildHttpClient(privateKey) {
+function buildDizzyPolicy(expectedResourceUrl = undefined) {
+  return {
+    allowedNetworks: [BASE_MAINNET_NETWORK],
+    allowedAssetsByNetwork: CANONICAL_USDC_BY_NETWORK,
+    allowedPayees: [DEFAULT_PAYEE],
+    maxAmountAtomic: MAX_ATOMIC_PER_CALL,
+    requireBazaarExtension: true,
+    ...(expectedResourceUrl ? { expectedResourceUrl, enforceResourceUrlMatch: true } : {}),
+  };
+}
+
+function buildHttpClient(privateKey, controlPlane) {
   const account = privateKeyToAccount(privateKey);
   const client = new x402Client();
   registerExactEvmScheme(client, { signer: account });
+  if (controlPlane) {
+    controlPlane.installOnX402Client(client, {
+      policy: buildDizzyPolicy(),
+    });
+  }
   return { account, httpClient: new x402HTTPClient(client) };
 }
 
@@ -263,10 +285,18 @@ async function main() {
     return;
   }
 
-  const clientBundle = activeKey ? buildHttpClient(activeKey) : null;
+  const controlPlane = createControlPlane({
+    sessionId: `bazaar_${args.mode}`,
+    maxCostPerRequestUsd: 0.05,
+    maxCostPerSessionUsd: Number((Math.max(1, args.routes.length) * 0.05).toFixed(2)),
+    maxCostPerHourUsd: 1.0,
+  });
+
+  const clientBundle = activeKey ? buildHttpClient(activeKey, controlPlane) : null;
   const checkAddress = args.address || (envKey && clientBundle ? clientBundle.account.address : null);
 
   console.log(`AI Shield Gateway x402 Bazaar Helper [mode=${args.mode}]`);
+  console.log(`Client Guard   : @simultech369/dizzy-control-plane (resource.url + EIP-3009/Permit2 + $0.05 cap)`);
   console.log(`Target Gateway : ${args.baseUrl}`);
   console.log(`Expected Payee : ${DEFAULT_PAYEE}`);
   if (clientBundle) {
@@ -335,23 +365,14 @@ async function main() {
       continue;
     }
 
-    if (!hasBazaar) {
-      console.error("Cannot trigger Bazaar indexing without extensions.bazaar.");
+    // Dogfood @simultech369/dizzy-control-plane pre-payment inspection (resource.url, canonical USDC, payee, $0.05 cap, Bazaar)
+    const guardCheck = inspectX402Challenge(paymentRequired, buildDizzyPolicy(url));
+    if (!guardCheck.allowed) {
+      console.error(`Dizzy Guard BLOCKED (${url}): ${guardCheck.reasons.join(", ")}`);
       process.exitCode = 1;
       continue;
     }
-
-    if (exactReq.payTo.toLowerCase() !== DEFAULT_PAYEE.toLowerCase()) {
-      console.error(`Safety abort: server payTo (${exactReq.payTo}) does not match expected wallet #15 (${DEFAULT_PAYEE}).`);
-      process.exitCode = 1;
-      continue;
-    }
-
-    if (amountAtomic > MAX_ATOMIC_PER_CALL) {
-      console.error(`Safety abort: route asks for $${formatUsdc(amountAtomic)} USDC, exceeding $0.05 cap.`);
-      process.exitCode = 1;
-      continue;
-    }
+    console.log(`Dizzy Guard    : ALLOW (receipt ${guardCheck.receipt.evidence_sha256.slice(0, 16)}...)`);
 
     if (args.mode === "check") {
       continue;
@@ -361,7 +382,10 @@ async function main() {
     const paymentHeaders = clientBundle.httpClient.encodePaymentSignatureHeader(paymentPayload);
     const sigHeaderName = Object.keys(paymentHeaders)[0];
     const sigHeaderLen = sigHeaderName ? paymentHeaders[sigHeaderName].length : 0;
-    console.log(`EIP-3009 Signed: OK (${sigHeaderName}, ${sigHeaderLen} bytes)`);
+    const latestReceipt = controlPlane.receipts.at(-1);
+    console.log(
+      `EIP-3009 Signed: OK (${sigHeaderName}, ${sigHeaderLen} bytes | Dizzy hook: ${latestReceipt?.verdict || "SIGNED"} ${String(latestReceipt?.evidence_sha256 || "").slice(0, 12)}...)`
+    );
 
     if (args.mode === "dry-run") {
       console.log("Dry-run complete — payment NOT sent.");
