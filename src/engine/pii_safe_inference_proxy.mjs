@@ -18,9 +18,9 @@ export const PII_INFERENCE_PROXY_RECEIPT_SCHEMA = "dizzy.pii_inference_proxy_rec
 
 // Bounded, lookbehind-anchored patterns to prevent O(n^2) catastrophic backtracking (ReDoS)
 const PATTERNS = Object.freeze({
-  SECRET_KEY: /(?:\bBearer[ \t]+[A-Za-z0-9\-._~+/]{8,512}={0,2}|(?<![A-Za-z0-9_-])(?:sk-(?:proj|svcacct|admin|ant|or)-[a-zA-Z0-9_-]{20,256}|sk-[a-zA-Z0-9]{20,256}|gh[pousr]_[a-zA-Z0-9]{36,255}|github_pat_[a-zA-Z0-9_]{22,255}|AKIA[0-9A-Z]{16}|ey[A-Za-z0-9_-]{4,512}\.ey[A-Za-z0-9_-]{4,1024}\.[A-Za-z0-9_-]{8,512})(?![A-Za-z0-9_-]))/g,
+  SECRET_KEY: /(?:\bBearer[ \t]+[A-Za-z0-9\-._~+/]{8,512}={0,2}|(?<![A-Za-z0-9_-])(?:sk-(?:proj|svcacct|admin|ant|or)-[a-zA-Z0-9_-]{20,256}|sk-[a-zA-Z0-9]{20,256}|gsk_[a-zA-Z0-9]{20,256}|gh[pousr]_[a-zA-Z0-9]{36,255}|github_pat_[a-zA-Z0-9_]{22,255}|AKIA[0-9A-Z]{16}|ey[A-Za-z0-9_-]{4,512}\.ey[A-Za-z0-9_-]{4,1024}\.[A-Za-z0-9_-]{8,512})(?![A-Za-z0-9_-]))/g,
   // A raw 32-byte hex key looks exactly like a tx or block hash, so only the labelled form is masked.
-  LABELLED_PRIVATE_KEY: /(?<=(?:private|priv|secret)[ _-]?key["']?[ \t]{0,4}(?:[:=]|is[ \t])?[ \t]{0,4}["']?)(?:0x)?[a-f0-9]{64}(?![a-z0-9])/gi,
+  LABELLED_PRIVATE_KEY: /(?<=(?:private|priv|secret)[ _-]?key["'`]?[ \t]{0,4}(?:[:=]|is[ \t])?[ \t]{0,4}["'`]?)(?:0x)?[a-f0-9]{64}(?![a-z0-9])/gi,
   ETH_ADDRESS: /\b0x[a-fA-F0-9]{40}\b/g,
   EMAIL: /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]{1,64}@(?:[a-zA-Z0-9-]{1,63}\.){1,8}[a-zA-Z]{2,24}(?![a-zA-Z0-9.-])/g,
   LOCAL_PATH_WIN: /[A-Za-z]:\\(?:Users|Documents and Settings)\\[a-zA-Z0-9_.-]{1,128}(?:\\[a-zA-Z0-9_.-]{1,128}){0,16}/g,
@@ -46,6 +46,7 @@ export class PiiMaskingSession {
     this.sessionId = sessionId || `pii_sess_${crypto.randomUUID().slice(0, 8)}`;
     this.tokenToOriginal = new Map();
     this.originalToToken = new Map();
+    this._labelledPrivateKeys = new Set();
     this.categoryCounts = {
       SECRET_KEY: 0,
       ETH_ADDRESS: 0,
@@ -79,7 +80,19 @@ export class PiiMaskingSession {
 
     // 1. Secrets & Auth Tokens
     masked = masked.replace(PATTERNS.SECRET_KEY, (m) => this._getOrCreateToken("SECRET_KEY", m));
-    masked = masked.replace(PATTERNS.LABELLED_PRIVATE_KEY, (m) => this._getOrCreateToken("SECRET_KEY", m));
+    masked = masked.replace(PATTERNS.LABELLED_PRIVATE_KEY, (m) => {
+      this._labelledPrivateKeys.add(m);
+      return this._getOrCreateToken("SECRET_KEY", m);
+    });
+    // Mask subsequent bare repeats of any private key already confirmed as labelled in this session
+    for (const secret of this._labelledPrivateKeys) {
+      if (masked.includes(secret)) {
+        const token = this.originalToToken.get(secret);
+        const parts = masked.split(secret);
+        this.totalEntitiesMasked += parts.length - 1;
+        masked = parts.join(token);
+      }
+    }
 
     // 2. Ethereum / Hex Addresses
     masked = masked.replace(PATTERNS.ETH_ADDRESS, (m) => this._getOrCreateToken("ETH_ADDRESS", m));

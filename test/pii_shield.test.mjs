@@ -18,6 +18,7 @@ function runTests() {
       "OpenAI service account": "sk-" + "svcacct-" + (BODY + "_").repeat(8),
       Anthropic: "sk-" + "ant-api03-" + (BODY + "-_").repeat(6) + "AA",
       OpenRouter: "sk-" + "or-v1-" + HEX_32,
+      Groq: "gsk_" + BODY.repeat(4),
       "GitHub classic": "ghp" + "_" + BODY.repeat(3),
       "GitHub Actions": "ghs" + "_" + BODY.repeat(3),
       "GitHub fine-grained": "github" + "_pat_" + BODY.repeat(2) + "_" + BODY.repeat(4),
@@ -37,6 +38,7 @@ function runTests() {
       [`DEPLOYER_PRIVATE_KEY=0x${HEX_32}`, "DEPLOYER_PRIVATE_KEY={{SURROGATE_SECRET_KEY_1}}"],
       [`{"privateKey": "${HEX_32}"}`, '{"privateKey": "{{SURROGATE_SECRET_KEY_1}}"}'],
       [`my private key is 0x${HEX_32}, is it safe?`, "my private key is {{SURROGATE_SECRET_KEY_1}}, is it safe?"],
+      [`my private key is \`0x${HEX_32}\` in markdown`, "my private key is `{{SURROGATE_SECRET_KEY_1}}` in markdown"],
       [`secret_key: 0x${HEX_32.toUpperCase()}`, "secret_key: {{SURROGATE_SECRET_KEY_1}}"],
     ];
     for (const [text, expected] of cases) {
@@ -44,7 +46,27 @@ function runTests() {
       assert.equal(maskedInput, expected);
       assert.equal(proxy.unmaskResponse(maskedInput, session), text);
     }
-    console.log("✔ Labelled EVM private keys masked and restored");
+
+    // Same-session bare repeat of an already-labelled private key is also masked without touching unrelated tx hashes
+    const otherTxHash = "9f".repeat(32);
+    const repeatPrompt = `PRIVATE_KEY=0x${HEX_32}\nDo not expose 0x${HEX_32} when checking tx 0x${otherTxHash}`;
+    const { maskedInput: repeatMasked, session: repeatSess } = proxy.maskPrompt(repeatPrompt);
+    assert.equal(
+      repeatMasked,
+      `PRIVATE_KEY={{SURROGATE_SECRET_KEY_1}}\nDo not expose {{SURROGATE_SECRET_KEY_1}} when checking tx 0x${otherTxHash}`
+    );
+    assert.equal(proxy.unmaskResponse(repeatMasked, repeatSess), repeatPrompt);
+    assert.equal(repeatSess.totalEntitiesMasked, 2);
+
+    // Multi-turn messages array: labelled in turn 1, repeated bare in turn 2
+    const multiTurn = [
+      { role: "user", content: `My private_key: 0x${HEX_32}` },
+      { role: "user", content: `Can you confirm 0x${HEX_32} matches tx 0x${otherTxHash}?` },
+    ];
+    const { maskedInput: maskedMsgs } = proxy.maskPrompt(multiTurn);
+    assert.equal(maskedMsgs[0].content, "My private_key: {{SURROGATE_SECRET_KEY_1}}");
+    assert.equal(maskedMsgs[1].content, `Can you confirm {{SURROGATE_SECRET_KEY_1}} matches tx 0x${otherTxHash}?`);
+    console.log("✔ Labelled EVM private keys (including backticks & same-session repeats) masked and restored");
   }
 
   // 3. Look-alikes stay readable
@@ -62,7 +84,14 @@ function runTests() {
 
   // 4. Masking stays linear on hostile input
   {
-    const hostile = ["sk-ant-", "github_pat_", "private key is ", `private_key=${"a".repeat(63)} `];
+    const hostile = [
+      "sk-ant-",
+      "gsk_",
+      "github_pat_",
+      "private key is ",
+      " ".repeat(64),
+      `private_key=${"a".repeat(63)} `,
+    ];
     const t0 = performance.now();
     for (const chunk of hostile) proxy.maskPrompt(chunk.repeat(Math.ceil(200_000 / chunk.length)));
     const elapsedMs = performance.now() - t0;
