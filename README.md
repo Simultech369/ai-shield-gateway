@@ -8,6 +8,7 @@
   <a href="https://github.com/Simultech369/ai-shield-gateway/actions/workflows/ci.yml"><img src="https://github.com/Simultech369/ai-shield-gateway/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://rapidapi.com/JoshDuncan-3Tl1QLZ2t/api/ai-shield-gateway"><img src="https://img.shields.io/badge/RapidAPI-Live_Marketplace-0055DA?style=flat&logo=rapidapi&logoColor=white" alt="RapidAPI Marketplace"></a>
   <a href="https://ai-shield-gateway-7zlt.onrender.com"><img src="https://img.shields.io/badge/x402_v2-Base_Mainnet_$0.05-10b981?style=flat" alt="Base Mainnet x402"></a>
+  <a href="https://glama.ai/mcp/servers/Simultech369/ai-shield-gateway"><img src="https://glama.ai/mcp/servers/Simultech369/ai-shield-gateway/badge" alt="AI Shield MCP on Glama"></a>
   <img src="https://img.shields.io/badge/Base_Builder_Code-bc__uq3zsflx-0052FF?style=flat" alt="ERC-8021 Base Builder Code">
   <img src="https://img.shields.io/badge/license-MIT-blue?style=flat" alt="MIT License">
   <a href="https://render.com/deploy?repo=https://github.com/Simultech369/ai-shield-gateway"><img src="https://img.shields.io/badge/Deploy-Render-46E3B7?style=flat&logo=render&logoColor=000" alt="Deploy to Render"></a>
@@ -132,6 +133,7 @@ flowchart TB
   - `shield_mask_pii`, `shield_unmask_pii`, `shield_scan_solidity`, `shield_verify_deposit`, `shield_verify_treasury_flow`, `shield_verify_citations` (zero filesystem access), and `shield_council_review`
 - **Offline by default ($0, zero network egress, zero third-party runtime imports):** executes all 7 engines locally in-process.
 - **Opt-in Remote Gateway Mode:** set `AI_SHIELD_REMOTE_URL=https://ai-shield-gateway-7zlt.onrender.com` (plus `AI_SHIELD_API_KEY` or `AI_SHIELD_RAPIDAPI_SECRET`); enforces HTTPS + `redirect: "error"` and decodes `402` x402 challenges via `@simultech369/dizzy-control-plane` without auto-spending funds.
+- **Glama MCP Directory & Online Inspector:** View the live listing on [Glama (`Simultech369/ai-shield-gateway`)](https://glama.ai/mcp/servers/Simultech369/ai-shield-gateway) to browse all 7 tools, check its quality score, or test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) before installing. Also published on the Official MCP Registry (`io.github.Simultech369/ai-shield-mcp`).
 ```json
 {
   "mcpServers": {

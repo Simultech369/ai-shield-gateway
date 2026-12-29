@@ -1,6 +1,10 @@
 # `@simultech369/ai-shield-mcp`
 
+[![AI Shield MCP on Glama](https://glama.ai/mcp/servers/Simultech369/ai-shield-gateway/badge)](https://glama.ai/mcp/servers/Simultech369/ai-shield-gateway)
+
 Zero-MCP-SDK **Model Context Protocol (MCP)** server exposing **7 deterministic security, privacy, and Web3 treasury verification tools** over `stdio` JSON-RPC 2.0 (`2025-03-26` & `2024-11-05`), with tamper-evident **SHA-256 evidence receipts**.
+
+- **Glama Directory & MCP Inspector:** Browse tools, check the quality score, and test online using [MCP Inspector](https://glama.ai/mcp/inspector) via the [Glama MCP Server listing](https://glama.ai/mcp/servers/Simultech369/ai-shield-gateway). Published on the Official MCP Registry as `io.github.Simultech369/ai-shield-mcp`.
 
 - **100% Offline Local Mode by Default (`$0`):** Zero network egress, zero host filesystem reads, zero heavy MCP SDK or third-party dependencies — installs and starts in ~1 second via `npx`.
 - **Dual-Framing Transport:** Auto-detects both standard MCP newline-delimited JSON (NDJSON) and LSP `Content-Length` byte framing with strict 1 MiB anti-smuggling bounds and backpressure draining.
