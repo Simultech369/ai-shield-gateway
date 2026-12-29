@@ -5,7 +5,7 @@
   "description": "Zero-MCP-SDK security & privacy MCP server exposing 7 deterministic offline tools (AES-256-GCM PII proxy, Solidity deposit-bug scanner, EVM USDC/cbBTC deposit verifier, Layer 2 treasury 99%-drain circuit breaker, RAG citation grounding, CouncilEngine CWE review) with SHA-256 receipts",
   "type": "module",
   "bin": {
-    "ai-shield-mcp": "./bin/ai-shield-mcp.js"
+    "ai-shield-mcp": "bin/ai-shield-mcp.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
