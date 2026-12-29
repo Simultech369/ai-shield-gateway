@@ -7,6 +7,8 @@ import net from "node:net";
 
 const DEFAULT_MAX_REDIRECTS = 5;
 const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB
+const ALLOWED_TEXT_MIME_RE = /^(?:text\/[a-z0-9.+-]+|application\/(?:xhtml\+xml|xml|json|ld\+json|rss\+xml|atom\+xml))$/i;
+const SAFE_MARKDOWN_HREF_RE = /^(?:https?:\/\/|mailto:|\/(?!\/)|\.\/|\.\.\/|#)/i;
 
 function isBlockedIpv4(ip) {
   const octets = ip.split(".").map(Number);
@@ -64,10 +66,13 @@ export function isBlockedIp(rawIp) {
     const isAllZeroPrefix = groups.slice(0, 6).every((g) => g === 0);
     // Unspecified :: and loopback ::1
     if (isAllZeroPrefix && groups[6] === 0 && (groups[7] === 0 || groups[7] === 1)) return true;
-    // IPv4-mapped ::ffff:0:0/96 or IPv4-compatible ::/96 or NAT64 64:ff9b::/96
+    // IPv4-mapped ::ffff:0:0/96, SIIT ::ffff:0:0:0/96, IPv4-compatible ::/96, NAT64 64:ff9b::/96 & 64:ff9b:1::/48
     const isV4Mapped = groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff;
-    const isNat64 = groups[0] === 0x0064 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0);
-    if (isV4Mapped || isNat64 || (isAllZeroPrefix && (groups[6] !== 0 || groups[7] > 1))) {
+    const isSiit = groups.slice(0, 4).every((g) => g === 0) && groups[4] === 0xffff && groups[5] === 0;
+    const isNat64WellKnown = groups[0] === 0x0064 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0);
+    const isNat64Local = groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001;
+    if (isNat64Local) return true;
+    if (isV4Mapped || isSiit || isNat64WellKnown || (isAllZeroPrefix && (groups[6] !== 0 || groups[7] > 1))) {
       const a = (groups[6] >> 8) & 0xff;
       const b = groups[6] & 0xff;
       const c = (groups[7] >> 8) & 0xff;
@@ -77,7 +82,10 @@ export function isBlockedIp(rawIp) {
     const first = groups[0];
     if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 (ULA)
     if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 (link-local)
+    if ((first & 0xffc0) === 0xfec0) return true; // fec0::/10 (deprecated site-local)
     if ((first & 0xff00) === 0xff00) return true; // ff00::/8 (multicast)
+    if (first === 0x2002) return true; // 2002::/16 (6to4 relay)
+    if (first === 0x2001 && groups[1] === 0x0000) return true; // 2001::/32 (Teredo)
     if (first === 0x2001 && groups[1] === 0x0db8) return true; // 2001:db8::/32 (documentation)
     if (first === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true; // discard prefix
     return false;
@@ -117,7 +125,7 @@ export function validateSafeUrl(rawUrl) {
   }
 
   if (net.isIP(host) !== 0 && isBlockedIp(host)) {
-    return { valid: false, reason: `Access to internal IP '${host}' is disallowed` };
+    return { valid: false, reason: "Access to internal IP address is disallowed" };
   }
 
   return { valid: true, url: parsed.toString(), parsed, host };
@@ -125,7 +133,7 @@ export function validateSafeUrl(rawUrl) {
 
 /**
  * Validates URL syntax, resolves DNS, ensures every returned IP is public, and returns
- * a pinned IP for connection so DNS rebinding between check and connect is prevented.
+ * pinned validated IPs for connection so DNS rebinding between check and connect is prevented.
  */
 export async function resolveAndValidateUrl(rawUrl, lookupFn = dns.lookup) {
   const safe = validateSafeUrl(rawUrl);
@@ -135,7 +143,8 @@ export async function resolveAndValidateUrl(rawUrl, lookupFn = dns.lookup) {
 
   const ipVersion = net.isIP(safe.host);
   if (ipVersion !== 0) {
-    return { ...safe, pinnedAddress: safe.host, family: ipVersion };
+    const pinnedRecords = [{ address: safe.host, family: ipVersion }];
+    return { ...safe, pinnedAddress: safe.host, family: ipVersion, pinnedRecords };
   }
 
   let records;
@@ -149,31 +158,46 @@ export async function resolveAndValidateUrl(rawUrl, lookupFn = dns.lookup) {
     throw new Error(`SSRF Blocked: No DNS records found for '${safe.host}'`);
   }
 
+  const pinnedRecords = [];
   for (const record of records) {
     if (isBlockedIp(record.address)) {
-      throw new Error(
-        `SSRF Blocked: Host '${safe.host}' resolves to disallowed address '${record.address}'`
-      );
+      throw new Error(`SSRF Blocked: Host '${safe.host}' resolves to a disallowed private/internal address`);
     }
+    pinnedRecords.push({
+      address: record.address,
+      family: record.family || net.isIP(record.address),
+    });
   }
 
-  const first = records[0];
-  return { ...safe, pinnedAddress: first.address, family: first.family || net.isIP(first.address) };
+  const first = pinnedRecords[0];
+  return { ...safe, pinnedAddress: first.address, family: first.family, pinnedRecords };
 }
 
-function fetchPinnedHttp({ parsed, host, pinnedAddress, family, timeoutMs, maxBytes }) {
+function fetchPinnedHttp({ parsed, host, pinnedAddress, family, pinnedRecords, timeoutMs, maxBytes }) {
+  const records =
+    Array.isArray(pinnedRecords) && pinnedRecords.length > 0
+      ? pinnedRecords
+      : [{ address: pinnedAddress, family }];
+
   return new Promise((resolve, reject) => {
     const isHttps = parsed.protocol === "https:";
     const transport = isHttps ? https : http;
     let settled = false;
+    let req;
+    let wallTimer = null;
+
     const finish = (fn, val) => {
       if (!settled) {
         settled = true;
+        if (wallTimer) {
+          clearTimeout(wallTimer);
+          wallTimer = null;
+        }
         fn(val);
       }
     };
 
-    const req = transport.request(
+    req = transport.request(
       {
         protocol: parsed.protocol,
         hostname: host,
@@ -181,10 +205,18 @@ function fetchPinnedHttp({ parsed, host, pinnedAddress, family, timeoutMs, maxBy
         path: `${parsed.pathname}${parsed.search}`,
         method: "GET",
         ...(isHttps ? { servername: net.isIP(host) === 0 ? host : undefined } : {}),
-        // Pin DNS resolution to the exact pre-validated IP (prevents DNS rebinding)
-        lookup: (_hostname, _opts, cb) => cb(null, pinnedAddress, family),
+        // Pin DNS resolution to pre-validated IPs (prevents DNS rebinding & supports Node 20+ autoSelectFamily `{ all: true }`)
+        lookup: (_hostname, opts, cb) => {
+          const callback = typeof opts === "function" ? opts : cb;
+          if (opts && typeof opts === "object" && opts.all) {
+            callback(null, records);
+          } else {
+            callback(null, records[0].address, records[0].family);
+          }
+        },
         headers: {
           Host: parsed.host,
+          "Accept-Encoding": "identity",
           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 (AI-Agent-Extractor/1.0)",
           Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         },
@@ -192,8 +224,23 @@ function fetchPinnedHttp({ parsed, host, pinnedAddress, family, timeoutMs, maxBy
       (res) => {
         const status = res.statusCode || 0;
         if (status >= 300 && status < 400 && res.headers.location) {
-          res.resume();
-          finish(resolve, { status, location: res.headers.location, body: "" });
+          const loc = res.headers.location;
+          res.destroy();
+          req.destroy();
+          finish(resolve, { status, location: loc, body: "" });
+          return;
+        }
+
+        const rawContentType = String(res.headers["content-type"] || "").split(";")[0].trim();
+        if (!rawContentType || !ALLOWED_TEXT_MIME_RE.test(rawContentType)) {
+          res.destroy();
+          req.destroy();
+          finish(
+            reject,
+            new Error(
+              `Unsupported or missing upstream Content-Type '${rawContentType || "(none)"}' (expected text/html or text/*)`
+            )
+          );
           return;
         }
 
@@ -202,6 +249,7 @@ function fetchPinnedHttp({ parsed, host, pinnedAddress, family, timeoutMs, maxBy
         res.on("data", (chunk) => {
           totalBytes += chunk.length;
           if (totalBytes > maxBytes) {
+            res.destroy();
             req.destroy();
             finish(reject, new Error(`Upstream response exceeded maximum allowed size (${maxBytes} bytes)`));
             return;
@@ -213,12 +261,24 @@ function fetchPinnedHttp({ parsed, host, pinnedAddress, family, timeoutMs, maxBy
             status,
             statusMessage: res.statusMessage || "",
             location: null,
-            body: Buffer.concat(chunks).toString("utf8"),
+            body: Buffer.concat(chunks, totalBytes).toString("utf8"),
           });
+        });
+        res.on("close", () => {
+          if (!res.complete) {
+            finish(reject, new Error("Upstream connection closed prematurely before response completed"));
+          }
         });
         res.on("error", (err) => finish(reject, err));
       }
     );
+
+    // Wall-clock deadline prevents slow-loris trickle servers from holding sockets open indefinitely
+    wallTimer = setTimeout(() => {
+      req.destroy();
+      finish(reject, new Error(`Upstream request exceeded ${timeoutMs}ms wall-clock deadline`));
+    }, timeoutMs);
+    wallTimer.unref?.();
 
     req.setTimeout(timeoutMs, () => {
       req.destroy();
@@ -233,111 +293,143 @@ function sha256Hex(text) {
   return crypto.createHash("sha256").update(String(text ?? ""), "utf8").digest("hex");
 }
 
+function escapeMarkdownBrackets(text) {
+  return String(text ?? "").replace(/([\[\]\\])/g, "\\$1").replace(/[\r\n]+/g, " ").trim();
+}
+
+function sanitizeMarkdownUrl(rawUrl) {
+  const trimmed = String(rawUrl ?? "").trim();
+  if (!trimmed || !SAFE_MARKDOWN_HREF_RE.test(trimmed)) return null;
+  // Block control chars, whitespace, quotes, and parens/brackets that can break out of Markdown links
+  const safe = trimmed.replace(/[\x00-\x20\x7f()"'<>\\]/g, (ch) =>
+    `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`
+  );
+  return safe;
+}
+
+function fenceCodeBlock(code) {
+  const text = String(code ?? "").trim();
+  const longestTickRun = Math.max(0, ...(text.match(/`+/g) || []).map((m) => m.length));
+  const fence = "`".repeat(Math.max(3, longestTickRun + 1));
+  return `\n\n${fence}\n${text}\n${fence}\n\n`;
+}
+
+/**
+ * Single-pass read-only DOM-to-Markdown serializer (zero Cheerio HTML re-parsing,
+ * zero mXSS/tag-stripping of `<T>` generics inside code blocks, safe link escaping).
+ */
+function serializeDomNode($, node, options) {
+  if (!node) return "";
+  if (node.type === "text") {
+    return node.data || "";
+  }
+  if (node.type !== "tag") {
+    return "";
+  }
+
+  const tag = (node.name || "").toLowerCase();
+  const $el = $(node);
+
+  if (tag === "br") return "\n";
+  if (tag === "img") {
+    if (!options.include_images) return "";
+    const safeSrc = sanitizeMarkdownUrl($el.attr("src"));
+    if (!safeSrc) return "";
+    const alt = escapeMarkdownBrackets($el.attr("alt") || "image") || "image";
+    return ` ![${alt}](${safeSrc}) `;
+  }
+  if (tag === "pre") {
+    return fenceCodeBlock($el.text());
+  }
+  if (tag === "code") {
+    const codeText = $el.text().replace(/[\r\n]+/g, " ").trim();
+    if (!codeText) return "";
+    return ` \`${codeText.replace(/`/g, "\\`")}\` `;
+  }
+
+  const childrenText = (node.children || []).map((child) => serializeDomNode($, child, options)).join("");
+
+  if (tag === "a") {
+    const safeHref = sanitizeMarkdownUrl($el.attr("href"));
+    const trimmedChildren = childrenText.trim();
+    const isMarkdownImageOnly = /^!\[[^\]]*\]\([^)]+\)$/.test(trimmedChildren);
+    const label = isMarkdownImageOnly ? trimmedChildren : escapeMarkdownBrackets(childrenText);
+    if (safeHref && label) {
+      return ` [${label}](${safeHref}) `;
+    }
+    return childrenText;
+  }
+  if (tag === "h1") return `\n\n# ${childrenText.trim()}\n\n`;
+  if (tag === "h2") return `\n\n## ${childrenText.trim()}\n\n`;
+  if (tag === "h3") return `\n\n### ${childrenText.trim()}\n\n`;
+  if (tag === "h4" || tag === "h5" || tag === "h6") return `\n\n#### ${childrenText.trim()}\n\n`;
+  if (tag === "blockquote") {
+    const quoted = childrenText
+      .trim()
+      .split("\n")
+      .map((line) => `> ${line.trim()}`)
+      .join("\n");
+    return `\n\n${quoted}\n\n`;
+  }
+  if (tag === "li") return `\n* ${childrenText.trim()}`;
+  if (tag === "p" || tag === "section" || tag === "article" || tag === "div") {
+    return `\n\n${childrenText}\n\n`;
+  }
+  return childrenText;
+}
+
 export function htmlToMarkdown(html, options = {}) {
-  const $ = cheerio.load(html);
+  const $ = cheerio.load(String(html ?? ""));
 
   // Extract metadata
-  const title = $("title").first().text().trim() ||
-                $('meta[property="og:title"]').attr("content") ||
-                $('meta[name="twitter:title"]').attr("content") || "";
+  const title =
+    $("title").first().text().trim() ||
+    $('meta[property="og:title"]').attr("content") ||
+    $('meta[name="twitter:title"]').attr("content") ||
+    "";
 
-  const description = $('meta[name="description"]').attr("content") ||
-                      $('meta[property="og:description"]').attr("content") ||
-                      $('meta[name="twitter:description"]').attr("content") || "";
+  const description =
+    $('meta[name="description"]').attr("content") ||
+    $('meta[property="og:description"]').attr("content") ||
+    $('meta[name="twitter:description"]').attr("content") ||
+    "";
 
-  const author = $('meta[name="author"]').attr("content") ||
-                 $('meta[property="article:author"]').attr("content") || "";
+  const author =
+    $('meta[name="author"]').attr("content") ||
+    $('meta[property="article:author"]').attr("content") ||
+    "";
 
-  const canonical = $('link[rel="canonical"]').attr("href") || "";
+  const rawCanonical = ($('link[rel="canonical"]').attr("href") || "").trim();
+  const canonical = /^https?:\/\//i.test(rawCanonical) ? rawCanonical : "";
 
   // Strip boilerplate and non-content tags
   $(
     "script, style, noscript, nav, footer, iframe, svg, [role='banner'], [role='navigation'], " +
-    ".ads, .advertisement, #cookie-banner, .cookie-notice, .footer, .header, .nav, .sidebar"
+      ".ads, .advertisement, #cookie-banner, .cookie-notice, .footer, .header, .nav, .sidebar"
   ).remove();
 
   // Target main content container if available
-  let $root = $("article");
-  if (!$root.length) $root = $("main");
-  if (!$root.length) $root = $("[role='main']");
-  if (!$root.length) $root = $("#content");
-  if (!$root.length) $root = $(".content");
-  if (!$root.length) $root = $("body");
+  let $root = $("article").first();
+  if (!$root.length) $root = $("main").first();
+  if (!$root.length) $root = $("[role='main']").first();
+  if (!$root.length) $root = $("#content").first();
+  if (!$root.length) $root = $(".content").first();
+  if (!$root.length) $root = $("body").first();
 
-  // Replace links with markdown links
-  $root.find("a").each((_, el) => {
-    const $el = $(el);
-    const href = $el.attr("href");
-    const text = $el.text().trim();
-    if (href && text && !href.startsWith("javascript:")) {
-      $el.replaceWith(` [${text}](${href}) `);
-    } else {
-      $el.replaceWith(text);
-    }
-  });
+  let markdown = $root.length
+    ? ($root[0].children || []).map((child) => serializeDomNode($, child, options)).join("")
+    : "";
 
-  // Replace images
-  if (options.include_images) {
-    $root.find("img").each((_, el) => {
-      const $el = $(el);
-      const src = $el.attr("src");
-      const alt = $el.attr("alt") || "image";
-      if (src) {
-        $el.replaceWith(` ![${alt}](${src}) `);
-      }
-    });
-  } else {
-    $root.find("img").remove();
-  }
-
-  // Headings
-  $root.find("h1").each((_, el) => { const $el = $(el); $el.replaceWith(`\n\n# ${$el.text().trim()}\n\n`); });
-  $root.find("h2").each((_, el) => { const $el = $(el); $el.replaceWith(`\n\n## ${$el.text().trim()}\n\n`); });
-  $root.find("h3").each((_, el) => { const $el = $(el); $el.replaceWith(`\n\n### ${$el.text().trim()}\n\n`); });
-  $root.find("h4, h5, h6").each((_, el) => { const $el = $(el); $el.replaceWith(`\n\n#### ${$el.text().trim()}\n\n`); });
-
-  // Code blocks
-  $root.find("pre").each((_, el) => {
-    const $el = $(el);
-    const code = $el.text().trim();
-    $el.replaceWith(`\n\n\`\`\`\n${code}\n\`\`\`\n\n`);
-  });
-  $root.find("code").each((_, el) => {
-    const $el = $(el);
-    if ($el.parent("pre").length === 0) {
-      $el.replaceWith(` \`${$el.text().trim()}\` `);
-    }
-  });
-
-  // Blockquotes
-  $root.find("blockquote").each((_, el) => {
-    const $el = $(el);
-    const quote = $el.text().trim().split("\n").map(line => `> ${line.trim()}`).join("\n");
-    $el.replaceWith(`\n\n${quote}\n\n`);
-  });
-
-  // Lists
-  $root.find("li").each((_, el) => {
-    const $el = $(el);
-    $el.replaceWith(`\n* ${$el.text().trim()}`);
-  });
-
-  // Paragraphs and divs
-  $root.find("p").each((_, el) => {
-    const $el = $(el);
-    $el.replaceWith(`\n\n${$el.text().trim()}\n\n`);
-  });
-  $root.find("br").replaceWith("\n");
-
-  // Clean up whitespace
-  let markdown = $root.text();
   markdown = markdown
-    .replace(/[ \t]+/g, " ")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trimEnd())
+    .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-  if (options.max_chars && markdown.length > options.max_chars) {
-    markdown = markdown.slice(0, options.max_chars) + "\n\n...[truncated]";
+  const maxChars = Number(options.max_chars);
+  if (Number.isFinite(maxChars) && maxChars > 0 && markdown.length > maxChars) {
+    markdown = markdown.slice(0, Math.trunc(maxChars)) + "\n\n...[truncated]";
   }
 
   const wordCount = markdown ? markdown.split(/\s+/).length : 0;
@@ -357,19 +449,32 @@ export function htmlToMarkdown(html, options = {}) {
 
 export async function extractUrlToMarkdown(url, options = {}) {
   const timeoutMs = Math.min(Math.max(Number(options.timeout_ms) || 10000, 500), 30000);
-  const maxRedirects = options.max_redirects ?? DEFAULT_MAX_REDIRECTS;
-  const maxBytes = Math.min(Number(options.max_bytes) || DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_MAX_RESPONSE_BYTES);
-  const lookupFn = options._lookup || dns.lookup;
-  const fetchFn = options._fetchPinned || fetchPinnedHttp;
+  const rawMaxRedirects = options.max_redirects === undefined ? DEFAULT_MAX_REDIRECTS : Number(options.max_redirects);
+  const maxRedirects = Number.isFinite(rawMaxRedirects)
+    ? Math.min(Math.max(Math.trunc(rawMaxRedirects), 0), DEFAULT_MAX_REDIRECTS)
+    : DEFAULT_MAX_REDIRECTS;
+  const maxBytes = Math.min(
+    Math.max(Number(options.max_bytes) || DEFAULT_MAX_RESPONSE_BYTES, 1024),
+    DEFAULT_MAX_RESPONSE_BYTES
+  );
+  const lookupFn = typeof options._lookup === "function" ? options._lookup : dns.lookup;
+  const fetchFn = typeof options._fetchPinned === "function" ? options._fetchPinned : fetchPinnedHttp;
 
   let currentUrl = url;
+  const visitedUrls = new Set();
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const resolved = await resolveAndValidateUrl(currentUrl, lookupFn);
+    if (visitedUrls.has(resolved.url)) {
+      throw new Error("SSRF Blocked: Redirect loop detected");
+    }
+    visitedUrls.add(resolved.url);
+
     const response = await fetchFn({
       parsed: resolved.parsed,
       host: resolved.host,
       pinnedAddress: resolved.pinnedAddress,
       family: resolved.family,
+      pinnedRecords: resolved.pinnedRecords,
       timeoutMs,
       maxBytes,
     });
@@ -378,7 +483,16 @@ export async function extractUrlToMarkdown(url, options = {}) {
       if (hop === maxRedirects) {
         throw new Error(`SSRF Blocked: Too many redirects (max ${maxRedirects})`);
       }
-      currentUrl = new URL(response.location, resolved.url).toString();
+      let nextParsed;
+      try {
+        nextParsed = new URL(response.location, resolved.url);
+      } catch {
+        throw new Error("SSRF Blocked: Malformed redirect Location header");
+      }
+      if (resolved.parsed.protocol === "https:" && nextParsed.protocol === "http:") {
+        throw new Error("SSRF Blocked: Refusing HTTPS to HTTP protocol downgrade on redirect");
+      }
+      currentUrl = nextParsed.toString();
       continue;
     }
 
@@ -394,3 +508,5 @@ export async function extractUrlToMarkdown(url, options = {}) {
     };
   }
 }
+
+export { fetchPinnedHttp };

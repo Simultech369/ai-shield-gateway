@@ -429,8 +429,17 @@ export const PROTECTED_ROUTES = [
 ];
 
 // Track settled and in-flight legacy direct-tx hashes to prevent double-spending / concurrent races
+const MAX_PROCESSED_TX_CACHE = 10_000;
 const processedTransactions = new Set();
 const inFlightTransactions = new Set();
+
+function recordProcessedTransaction(normalizedHash) {
+  if (processedTransactions.size >= MAX_PROCESSED_TX_CACHE) {
+    const oldest = processedTransactions.values().next().value;
+    if (oldest !== undefined) processedTransactions.delete(oldest);
+  }
+  processedTransactions.add(normalizedHash);
+}
 
 function isActiveSecret(secret) {
   if (typeof secret !== "string" || secret.trim().length === 0) return false;
@@ -440,10 +449,9 @@ function isActiveSecret(secret) {
 
 function safeEqual(a, b) {
   if (typeof a !== "string" || typeof b !== "string") return false;
-  const bufA = Buffer.from(a, "utf8");
-  const bufB = Buffer.from(b, "utf8");
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+  const digestA = crypto.createHash("sha256").update(a.trim(), "utf8").digest();
+  const digestB = crypto.createHash("sha256").update(b.trim(), "utf8").digest();
+  return crypto.timingSafeEqual(digestA, digestB);
 }
 
 function formatUsdPrice(rawPrice) {
@@ -506,9 +514,13 @@ export function resolveFacilitatorSelection(options = {}) {
 /**
  * Validates on-chain ERC-20 USDC transfer on Base via RPC for legacy X-Payment-Tx callers.
  */
-async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc, rpcUrl) {
-  if (!txHash || typeof txHash !== "string" || !txHash.startsWith("0x")) {
+async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc, rpcUrl, network = DEFAULT_X402_NETWORK) {
+  if (typeof txHash !== "string") {
     return { valid: false, reason: "Invalid transaction hash format" };
+  }
+  const isHermeticTestTx = process.env.NODE_ENV === "test" && txHash.startsWith("0xtest_valid_");
+  if (!isHermeticTestTx && !/^0x[0-9a-f]{64}$/i.test(txHash)) {
+    return { valid: false, reason: "Invalid transaction hash format (expected 32-byte 0x hex)" };
   }
 
   const normalizedHash = txHash.toLowerCase();
@@ -521,8 +533,8 @@ async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc, rpcUrl
 
   try {
     // Hermetic test bypass mode for legacy X-Payment-Tx unit tests
-    if (process.env.NODE_ENV === "test" && txHash.startsWith("0xtest_valid_")) {
-      processedTransactions.add(normalizedHash);
+    if (isHermeticTestTx) {
+      recordProcessedTransaction(normalizedHash);
       return { valid: true, txHash, amountUsdc: minAmountUsdc };
     }
 
@@ -535,6 +547,7 @@ async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc, rpcUrl
         method: "eth_getTransactionReceipt",
         params: [txHash],
       }),
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!res.ok) {
@@ -552,19 +565,29 @@ async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc, rpcUrl
       return { valid: false, reason: "Transaction reverted on-chain" };
     }
 
+    const canonicalHash = String(receipt.transactionHash || normalizedHash).toLowerCase();
+    if (processedTransactions.has(canonicalHash)) {
+      return { valid: false, reason: "Transaction hash already consumed (replay prevented)" };
+    }
+
     // Transfer(address,address,uint256) topic
     const transferTopic = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+    const expectedContract = usdcContractForNetwork(network).toLowerCase();
     const normalizedPayee = payeeAddress.toLowerCase().replace("0x", "").padStart(64, "0");
+    const numericPrice = Number.parseFloat(String(minAmountUsdc).replace(/^\$/, "").trim());
+    if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+      return { valid: false, reason: "Invalid configured minimum USDC price" };
+    }
+    const minRaw = BigInt(Math.round(numericPrice * 1_000_000));
 
     let transferFound = false;
     for (const log of receipt.logs || []) {
-      const isUsdc = log.address?.toLowerCase() === BASE_USDC_CONTRACT.toLowerCase();
+      const isUsdc = log.address?.toLowerCase() === expectedContract;
       const isTransfer = log.topics?.[0]?.toLowerCase() === transferTopic;
       const isRecipient = log.topics?.[2]?.toLowerCase() === `0x${normalizedPayee}`;
 
       if (isUsdc && isTransfer && isRecipient) {
         const rawValue = BigInt(log.data);
-        const minRaw = BigInt(Math.round(parseFloat(minAmountUsdc) * 1_000_000));
         if (rawValue >= minRaw) {
           transferFound = true;
           break;
@@ -576,8 +599,8 @@ async function verifyBaseTransaction(txHash, payeeAddress, minAmountUsdc, rpcUrl
       return { valid: false, reason: "No qualifying USDC transfer to payee address found in transaction logs" };
     }
 
-    processedTransactions.add(normalizedHash);
-    return { valid: true, txHash, blockNumber: receipt.blockNumber };
+    recordProcessedTransaction(canonicalHash);
+    return { valid: true, txHash: canonicalHash, blockNumber: receipt.blockNumber };
   } catch (err) {
     return { valid: false, reason: `RPC error: ${err.message}` };
   } finally {
@@ -669,75 +692,79 @@ export function createPaywallMiddleware(options = {}) {
   });
 
   return async function paywall(req, res, next) {
-    const rapidApiSecret = options.rapidApiSecret ?? process.env.RAPIDAPI_PROXY_SECRET;
-    const adminApiKey = options.adminApiKey ?? process.env.ADMIN_API_KEY;
+    try {
+      const rapidApiSecret = options.rapidApiSecret ?? process.env.RAPIDAPI_PROXY_SECRET;
+      const adminApiKey = options.adminApiKey ?? process.env.ADMIN_API_KEY;
 
-    // 1. Allow health and documentation endpoints freely
-    if (req.path === "/health" || req.path === "/openapi.json" || req.path === "/") {
-      return next();
-    }
-
-    // 2. Check RapidAPI Gateway
-    const clientRapidSecret = req.headers["x-rapidapi-proxy-secret"];
-    if (isActiveSecret(rapidApiSecret) && safeEqual(clientRapidSecret, rapidApiSecret)) {
-      req.authContext = {
-        method: "rapidapi",
-        user: req.headers["x-rapidapi-user"] || "rapidapi_consumer",
-        subscription: req.headers["x-rapidapi-subscription"] || "active",
-      };
-      return next();
-    }
-
-    // 3. Check Direct Bearer API Key
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-      const token = authHeader.slice(7).trim();
-      if (isActiveSecret(adminApiKey) && safeEqual(token, adminApiKey)) {
-        req.authContext = { method: "admin_token", user: "admin" };
+      // 1. Allow health and documentation endpoints freely
+      if (req.path === "/health" || req.path === "/openapi.json" || req.path === "/") {
         return next();
       }
-    }
 
-    // 4. Optional legacy direct on-chain tx hash rail (disabled by default; opt-in via LEGACY_TX_RAIL=1)
-    const hasStandardX402Header = Boolean(req.headers["payment-signature"] || req.headers["x-payment"]);
-    const paymentTx = req.headers["x-payment-tx"] || req.headers["x-tx-hash"];
-    if (enableLegacyTxRail && paymentTx && !hasStandardX402Header) {
-      const verification = await verifyBaseTransaction(paymentTx, payee, priceUsdc, baseRpcUrl);
-      if (verification.valid) {
+      // 2. Check RapidAPI Gateway
+      const clientRapidSecret = req.headers["x-rapidapi-proxy-secret"];
+      if (isActiveSecret(rapidApiSecret) && safeEqual(clientRapidSecret, rapidApiSecret)) {
         req.authContext = {
-          method: "x402_onchain_legacy",
-          txHash: paymentTx,
-          network,
-          amountUsdc: priceUsdc,
+          method: "rapidapi",
+          user: req.headers["x-rapidapi-user"] || "rapidapi_consumer",
+          subscription: req.headers["x-rapidapi-subscription"] || "active",
         };
         return next();
       }
-      return res.status(400).json({
-        status: 400,
-        error: "Payment Verification Failed",
-        reason: verification.reason,
+
+      // 3. Check Direct Bearer API Key
+      const authHeader = req.headers.authorization;
+      if (authHeader && authHeader.startsWith("Bearer ")) {
+        const token = authHeader.slice(7).trim();
+        if (isActiveSecret(adminApiKey) && safeEqual(token, adminApiKey)) {
+          req.authContext = { method: "admin_token", user: "admin" };
+          return next();
+        }
+      }
+
+      // 4. Optional legacy direct on-chain tx hash rail (disabled by default; opt-in via LEGACY_TX_RAIL=1)
+      const hasStandardX402Header = Boolean(req.headers["payment-signature"] || req.headers["x-payment"]);
+      const paymentTx = req.headers["x-payment-tx"] || req.headers["x-tx-hash"];
+      if (enableLegacyTxRail && paymentTx && !hasStandardX402Header) {
+        const verification = await verifyBaseTransaction(paymentTx, payee, priceUsdc, baseRpcUrl, network);
+        if (verification.valid) {
+          req.authContext = {
+            method: "x402_onchain_legacy",
+            txHash: verification.txHash,
+            network,
+            amountUsdc: priceUsdc,
+          };
+          return next();
+        }
+        return res.status(400).json({
+          status: 400,
+          error: "Payment Verification Failed",
+          reason: verification.reason,
+        });
+      }
+
+      // 5. Attach discovery metadata headers alongside official @x402/express v2 challenge/settlement
+      res.setHeader("X-Accept-Currency", "USDC");
+      res.setHeader("X-Price", String(priceUsdc));
+      res.setHeader("X-Pay-To", payee);
+      res.setHeader("X-Chain-ID", chainIdFromNetwork(network));
+      res.setHeader("X-Token-Contract", usdcContractForNetwork(network));
+      if (builderCode) {
+        res.setHeader("X-Base-Builder-Code", builderCode);
+      }
+
+      return await x402Middleware(req, res, (err) => {
+        if (err) return next(err);
+        req.authContext = {
+          method: "x402",
+          network,
+          payee,
+          amountUsdc: String(priceUsdc),
+        };
+        return next();
       });
+    } catch (err) {
+      return next(err);
     }
-
-    // 5. Attach discovery metadata headers alongside official @x402/express v2 challenge/settlement
-    res.setHeader("X-Accept-Currency", "USDC");
-    res.setHeader("X-Price", String(priceUsdc));
-    res.setHeader("X-Pay-To", payee);
-    res.setHeader("X-Chain-ID", chainIdFromNetwork(network));
-    res.setHeader("X-Token-Contract", usdcContractForNetwork(network));
-    if (builderCode) {
-      res.setHeader("X-Base-Builder-Code", builderCode);
-    }
-
-    return x402Middleware(req, res, (err) => {
-      if (err) return next(err);
-      req.authContext = {
-        method: "x402",
-        network,
-        payee,
-        amountUsdc: String(priceUsdc),
-      };
-      return next();
-    });
   };
 }

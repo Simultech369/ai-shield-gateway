@@ -132,13 +132,19 @@ app.post("/v1/mask", (req, res) => {
   try {
     const { text, messages } = bodyObject(req);
 
-    if (!text && !messages) {
+    if (text === undefined && messages === undefined) {
       return res.status(400).json({
         error: "Missing required parameter: provide either 'text' (string) or 'messages' (array).",
       });
     }
+    if (text !== undefined && typeof text !== "string") {
+      return res.status(400).json({ error: "'text' must be a string." });
+    }
+    if (messages !== undefined && !Array.isArray(messages)) {
+      return res.status(400).json({ error: "'messages' must be an array." });
+    }
 
-    const { maskedInput, session } = piiProxy.maskPrompt(text || messages);
+    const { maskedInput, session } = piiProxy.maskPrompt(text !== undefined ? text : messages);
     const recoveryToken = encryptSessionMap(session.tokenToOriginal);
 
     const receipt = piiProxy.generateReceipt({
@@ -257,10 +263,16 @@ async function handleChatProxy(req, res) {
     const { messages, prompt, model, provider, provider_url, mock_completion, temperature, max_tokens, stream } = bodyObject(req);
     const wantsStream = stream === true;
 
-    if (!messages && !prompt) {
+    if (messages === undefined && prompt === undefined) {
       return res.status(400).json({
         error: "Missing required parameter: provide 'messages' array or 'prompt' string.",
       });
+    }
+    if (messages !== undefined && !Array.isArray(messages)) {
+      return res.status(400).json({ error: "'messages' must be an array." });
+    }
+    if (prompt !== undefined && typeof prompt !== "string") {
+      return res.status(400).json({ error: "'prompt' must be a string." });
     }
 
     if (provider_url !== undefined) {
@@ -314,21 +326,57 @@ async function handleChatProxy(req, res) {
       rawUpstreamCompletion = `Acknowledged. Received masked payload with ${session.totalEntitiesMasked} surrogates.`;
     } else {
       // 3. Dispatch to Allowlisted Upstream Provider
-      // Never forward the gateway's Authorization Bearer header upstream (prevents ADMIN_API_KEY leakage).
-      const downstreamKey = req.headers["x-downstream-api-key"] || process.env.OPENAI_API_KEY;
+      // Never forward the gateway's Authorization Bearer header upstream (prevents ADMIN_API_KEY leakage)
+      // and never cross-send OPENAI_API_KEY to a different provider such as Groq.
+      const callerDownstreamKey =
+        typeof req.headers["x-downstream-api-key"] === "string"
+          ? req.headers["x-downstream-api-key"].trim()
+          : "";
+      const serverFallbackKey =
+        providerKey === "openai"
+          ? process.env.OPENAI_API_KEY || ""
+          : providerKey === "groq"
+            ? process.env.GROQ_API_KEY || ""
+            : "";
+      const usingServerKey = !callerDownstreamKey && Boolean(serverFallbackKey);
+      const downstreamKey = callerDownstreamKey || serverFallbackKey;
 
       if (!downstreamKey) {
         return res.status(401).json({
-          error: "Missing downstream LLM API key. Pass 'X-Downstream-Api-Key: <key>'.",
+          error: `Missing downstream LLM API key for provider '${providerKey}'. Pass 'X-Downstream-Api-Key: <key>'.`,
         });
+      }
+
+      // Guard operator-owned fallback keys against unbounded model/token cost amplification
+      let effectiveModel = upstreamModel;
+      let effectiveMaxTokens = max_tokens;
+      if (usingServerKey) {
+        const defaultFallbackModel =
+          providerKey === "groq"
+            ? process.env.SHIELD_GROQ_FALLBACK_MODEL || "llama-3.1-8b-instant"
+            : process.env.SHIELD_PII_CHAT_UPSTREAM_MODEL || "gpt-4o-mini";
+        const allowedServerModels = new Set(
+          String(process.env.SHIELD_ALLOWED_FALLBACK_MODELS || defaultFallbackModel)
+            .split(",")
+            .map((m) => m.trim())
+            .filter(Boolean)
+        );
+        if (!allowedServerModels.has(effectiveModel)) {
+          effectiveModel = defaultFallbackModel;
+        }
+        const maxFallbackTokens = Math.min(Math.max(Number(process.env.SHIELD_FALLBACK_MAX_TOKENS) || 1024, 64), 4096);
+        effectiveMaxTokens =
+          typeof max_tokens === "number" && Number.isFinite(max_tokens) && max_tokens > 0
+            ? Math.min(Math.trunc(max_tokens), maxFallbackTokens)
+            : maxFallbackTokens;
       }
 
       try {
         const upstreamPayload = {
-          model: upstreamModel,
+          model: effectiveModel,
           messages: Array.isArray(maskedInput) ? maskedInput : [{ role: "user", content: maskedInput }],
           ...(temperature !== undefined ? { temperature } : {}),
-          ...(max_tokens !== undefined ? { max_tokens } : {}),
+          ...(effectiveMaxTokens !== undefined ? { max_tokens: effectiveMaxTokens } : {}),
         };
 
         const upstreamRes = await fetch(targetUrl, {
@@ -424,7 +472,18 @@ app.post("/v1/extract", async (req, res) => {
       return res.status(400).json({ error: "Missing required 'url' parameter string." });
     }
 
-    const result = await extractUrlToMarkdown(url, extractOptions && typeof extractOptions === "object" ? extractOptions : {});
+    // Explicitly whitelist public options so untrusted callers cannot inject internal test hooks
+    const rawOpts = extractOptions && typeof extractOptions === "object" && !Array.isArray(extractOptions)
+      ? extractOptions
+      : {};
+    const safeOpts = {};
+    if (typeof rawOpts.include_images === "boolean") safeOpts.include_images = rawOpts.include_images;
+    if (rawOpts.max_chars !== undefined) safeOpts.max_chars = rawOpts.max_chars;
+    if (rawOpts.timeout_ms !== undefined) safeOpts.timeout_ms = rawOpts.timeout_ms;
+    if (rawOpts.max_redirects !== undefined) safeOpts.max_redirects = rawOpts.max_redirects;
+    if (rawOpts.max_bytes !== undefined) safeOpts.max_bytes = rawOpts.max_bytes;
+
+    const result = await extractUrlToMarkdown(url, safeOpts);
     return res.json({
       success: true,
       ...result,
@@ -433,7 +492,7 @@ app.post("/v1/extract", async (req, res) => {
     const isSsrf = typeof err?.message === "string" && err.message.includes("SSRF Blocked");
     return res.status(isSsrf ? 403 : 502).json({
       success: false,
-      error: err?.message || "Extraction failed",
+      error: isSsrf ? "SSRF Blocked: Target URL or resolved address is disallowed." : err?.message || "Extraction failed",
     });
   }
 });
