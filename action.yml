@@ -1,5 +1,5 @@
 name: "AI Shield Security & Solidity Audit"
-description: "Zero-dependency deterministic Solidity deposit-bug linter, CouncilEngine CWE reviewer, and secret-leak scanner with SHA-256 receipts."
+description: "Zero-dep Solidity deposit-bug linter, CouncilEngine CWE reviewer, and secret-leak scanner with SHA-256 receipts."
 author: "Simultech369"
 
 branding:
