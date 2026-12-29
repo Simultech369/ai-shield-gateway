@@ -1,0 +1,63 @@
+name: "AI Shield Security & Solidity Audit"
+description: "Zero-dependency deterministic Solidity deposit-bug linter, CouncilEngine CWE reviewer, and secret-leak scanner with SHA-256 receipts."
+author: "Simultech369"
+
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  scan-path:
+    description: "Relative directory or file inside the repository workspace to audit"
+    required: false
+    default: "."
+  changed-only:
+    description: "On pull_request events, scan only files added/modified in the PR when git base diff is available"
+    required: false
+    default: "true"
+  scan-solidity:
+    description: "Run linear-time Solidity security & deposit-processing invariant scanner on *.sol files"
+    required: false
+    default: "true"
+  scan-cwe:
+    description: "Run CouncilEngine offline static CWE & anti-wrapper audit on JS/TS/Python/Solidity files"
+    required: false
+    default: "true"
+  scan-secrets:
+    description: "Scan source files for leaked API keys & labelled EVM private keys (never logs raw secret values)"
+    required: false
+    default: "true"
+  fail-on:
+    description: "Minimum severity that fails the workflow check: critical | high | medium | none"
+    required: false
+    default: "critical"
+  max-files:
+    description: "Maximum number of files to scan per run (clamped to 1..500)"
+    required: false
+    default: "200"
+  post-pr-comment:
+    description: "Post or update a sticky Markdown security report comment on pull requests"
+    required: false
+    default: "false"
+  github-token:
+    description: "GitHub token used when post-pr-comment is true"
+    required: false
+    default: "${{ github.token }}"
+
+outputs:
+  verdict:
+    description: "Overall audit verdict: PASS, WARN, or FAIL"
+  critical-count:
+    description: "Number of CRITICAL findings detected"
+  high-count:
+    description: "Number of HIGH findings detected"
+  total-findings:
+    description: "Total findings across all enabled deterministic scanners"
+  files-scanned:
+    description: "Total source files scanned"
+  receipt-sha256:
+    description: "Tamper-evident SHA-256 receipt hash for this audit run"
+
+runs:
+  using: "node20"
+  main: "scripts/github-action.mjs"

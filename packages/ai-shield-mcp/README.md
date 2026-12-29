@@ -46,7 +46,7 @@ npx -y @simultech369/ai-shield-mcp --help
 
 ---
 
-## Available MCP Tools (7)
+## Available MCP Tools (8)
 
 Every tool carries MCP `2025-03-26` read-only annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`) and returns structured JSON + a cryptographic SHA-256 receipt:
 
@@ -55,10 +55,11 @@ Every tool carries MCP `2025-03-26` read-only annotations (`readOnlyHint: true`,
 | `shield_mask_pii` | Bijective PII & secret surrogate masker | Masks OpenAI/Anthropic/Groq/OpenRouter/GitHub keys, labelled EVM private keys + session repeats, ETH addresses, emails, local paths, and private IPs; escapes untrusted `{{SURROGATE_*}}` literals to prevent prompt-injected secret exfiltration; returns `v2` AES-256-GCM `recovery_token` |
 | `shield_unmask_pii` | Authenticated surrogate unmasker | Single-pass O(N) re-hydration using authenticated AES-256-GCM `recovery_token`; rejects tampered tokens |
 | `shield_scan_solidity` | Solidity security & deposit-bug linter | Linear-time balanced scanner (`tx.origin`, unchecked ERC-20 returns, `delegatecall` in loops, missing zero-address checks, unallowlisted deposit tokens, missing replay guards, 18-decimal USDC/cbBTC scaling bugs) |
-| `shield_verify_deposit` | Deterministic EVM ERC-20 deposit verifier | Exact `BigInt` verification against canonical Base (`8453`) & Ethereum (`1`) USDC (6-dec) and cbBTC (8-dec) contracts; blocks reverted txs, fake token logs, 4-topic ERC-721 spoofs, reorgs, shallow confirmations, and replay keys |
+| `shield_verify_deposit` | Deterministic EVM ERC-20 deposit verifier | Exact `BigInt` verification against canonical Base (`8453`) & Ethereum (`1`) USDC (6-dec) and cbBTC (8-dec) contracts; pass `receipt` offline (`$0`) or `tx_hash` in hosted remote mode for live Base/ETH RPC resolution |
 | `shield_verify_treasury_flow` | Layer 2 treasury 99%-drain circuit breaker | Stateful `BigInt` onchain-delta conservation (`totalCredited <= verifiedOnchainInflow`), single & cumulative drain-ratio HITL holds, multi-day rehearsal detection, and rapid multi-wallet fan-out guards |
 | `shield_verify_citations` | Cryptographic RAG citation verifier | Verifies verbatim and whitespace-normalized quotes strictly against caller-supplied `context_packets` (`allowFilesystem: false` — zero host file probing) |
 | `shield_council_review` | CouncilEngine offline static CWE reviewer | Offline CWE-95 (`eval`), CWE-78 (shell sinks), CWE-502 (`pickle`/unsafe YAML), CWE-89 (SQL interpolation), CWE-798 (hardcoded keys), CWE-79, and anti-wrapper silent-catch audit |
+| `shield_extract_url` | Hosted SSRF-hardened Web-to-Markdown extractor | Pinned-DNS SSRF protection, redirect downgrade blocking, and read-only DOM serialization via hosted `AI_SHIELD_REMOTE_URL` gateway |
 
 ---
 

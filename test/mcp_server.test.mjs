@@ -46,9 +46,12 @@ async function runTests() {
 
     const listed = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     assert.equal(listed.result.tools.length, MCP_TOOLS.length);
-    assert.equal(listed.result.tools.length, 7);
+    assert.equal(listed.result.tools.length, 8);
     assert.equal(listed.result.tools[0].annotations.readOnlyHint, true);
     assert.equal(listed.result.tools[0].annotations.openWorldHint, false);
+    const extractTool = listed.result.tools.find((t) => t.name === "shield_extract_url");
+    assert.ok(extractTool, "shield_extract_url must be advertised");
+    assert.equal(extractTool.annotations.openWorldHint, true);
 
     const resources = await server.handleMessage({ jsonrpc: "2.0", id: 3, method: "resources/list" });
     assert.deepEqual(resources.result, { resources: [] });
@@ -258,7 +261,29 @@ async function runTests() {
     const revData = JSON.parse(revRes.result.content[0].text);
     assert.equal(revRes.result.isError, false);
     assert.ok(revData.findings.some((f) => f.id === "CWE-502"));
-    console.log("✔ All 7 local zero-egress MCP tools executed & passed (incl. NODE_ENV=production isolation)");
+
+    // 2g. Hosted-only features fail closed cleanly in $0 offline mode with actionable remote guidance
+    const offlineExtract = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 17,
+      method: "tools/call",
+      params: { name: "shield_extract_url", arguments: { url: "https://example.com" } },
+    });
+    assert.equal(offlineExtract.result.isError, true);
+    assert.equal(JSON.parse(offlineExtract.result.content[0].text).hosted_gateway_required, true);
+
+    const offlineTxHash = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 18,
+      method: "tools/call",
+      params: {
+        name: "shield_verify_deposit",
+        arguments: { expected_recipient: DEFAULT_EXPECTED_PAYEE, tx_hash: "0x" + "ab".repeat(32) },
+      },
+    });
+    assert.equal(offlineTxHash.result.isError, true);
+    assert.equal(JSON.parse(offlineTxHash.result.content[0].text).hosted_gateway_required, true);
+    console.log("✔ All 7 local offline MCP tools + hosted-only fail-closed guards executed & passed");
   }
 
   // 3. Error boundaries: protocol errors vs MCP tool isError:true
@@ -365,7 +390,49 @@ async function runTests() {
     });
     assert.equal(oversizedRemote.result.isError, true);
     assert.equal(fetchCalls, 0, "Invalid/oversized remote tool call must fail locally with zero network egress");
-    console.log("✔ Remote mode HTTPS lock, redirect:'error', local preflight guard, and dizzy-control-plane 402 decoding passed");
+
+    // shield_extract_url blocks localhost & cloud IMDS / private IP literals before egress, and forwards valid public URLs
+    for (const badUrl of ["http://localhost:3000/secret", "http://169.254.169.254/latest/meta-data/", "http://[::ffff:127.0.0.1]/"]) {
+      const ssrfLocalExtract = await preflightServer.handleMessage({
+        jsonrpc: "2.0",
+        id: 33,
+        method: "tools/call",
+        params: { name: "shield_extract_url", arguments: { url: badUrl } },
+      });
+      assert.equal(ssrfLocalExtract.result.isError, true, `${badUrl} must fail SSRF preflight`);
+    }
+    assert.equal(fetchCalls, 0, "Internal/private URLs must fail SSRF preflight before network egress");
+
+    let lastRemoteUrl = null;
+    const hostedOkServer = createAiShieldMcpServer({
+      remoteBaseUrl: "https://ai-shield-gateway-7zlt.onrender.com",
+      remoteApiKey: "test_key",
+      fetchImpl: async (u) => {
+        lastRemoteUrl = u;
+        return new Response(JSON.stringify({ success: true, markdown: "# Clean" }), { status: 200 });
+      },
+    });
+    const okExtract = await hostedOkServer.handleMessage({
+      jsonrpc: "2.0",
+      id: 34,
+      method: "tools/call",
+      params: { name: "shield_extract_url", arguments: { url: "https://example.com" } },
+    });
+    assert.equal(okExtract.result.isError, false);
+    assert.equal(lastRemoteUrl, "https://ai-shield-gateway-7zlt.onrender.com/v1/extract");
+
+    const okRemoteTx = await hostedOkServer.handleMessage({
+      jsonrpc: "2.0",
+      id: 35,
+      method: "tools/call",
+      params: {
+        name: "shield_verify_deposit",
+        arguments: { chain_id: "8453", expected_recipient: DEFAULT_EXPECTED_PAYEE, tx_hash: "0x" + "ab".repeat(32) },
+      },
+    });
+    assert.equal(okRemoteTx.result.isError, false);
+    assert.equal(lastRemoteUrl, "https://ai-shield-gateway-7zlt.onrender.com/v1/verify-deposit");
+    console.log("✔ Remote mode HTTPS lock, redirect:'error', shield_extract_url, remote tx_hash, & 402 decoding passed");
   }
 
   // 5. Dual-framing byte-accurate transport (UTF-8 multi-byte Content-Length + NDJSON + 1 MiB DoS cap)
@@ -466,7 +533,7 @@ async function runTests() {
     assert.equal(r1.id, 1);
     assert.equal(r1.result.protocolVersion, "2025-03-26");
     assert.equal(r2.id, 2);
-    assert.equal(r2.result.tools.length, 7);
+    assert.equal(r2.result.tools.length, 8);
 
     // CLI --version and --help exit immediately with code 0 without waiting on stdin
     for (const flag of ["--version", "--help"]) {

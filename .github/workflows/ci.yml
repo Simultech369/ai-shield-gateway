@@ -19,3 +19,9 @@ jobs:
         run: npm ci
       - name: Run test suite
         run: npm test
+      - name: Dogfood AI Shield GitHub Action on src/
+        uses: ./
+        with:
+          scan-path: src
+          changed-only: false
+          fail-on: critical

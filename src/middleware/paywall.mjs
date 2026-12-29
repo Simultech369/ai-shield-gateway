@@ -330,9 +330,10 @@ export const PROTECTED_ROUTES = [
           min_confirmations: { type: "number", description: "Minimum block confirmations required (default 12)" },
           current_block: { type: "number", description: "Current finalized head block number for confirmation check" },
           consumed_idempotency_keys: { type: "array", description: "Previously credited chain:txHash:logIndex keys to reject replays" },
-          receipt: { type: "object", description: "EVM eth_getTransactionReceipt JSON object" },
+          tx_hash: { type: "string", description: "Optional 0x transaction hash for automatic live Base (8453) / Ethereum (1) RPC receipt & block-depth resolution (omit receipt when using tx_hash)" },
+          receipt: { type: "object", description: "Optional pre-fetched EVM eth_getTransactionReceipt JSON object (required only if tx_hash is not supplied)" },
         },
-        required: ["expected_recipient", "receipt"],
+        required: ["expected_recipient"],
       },
       output: {
         example: {

@@ -13,6 +13,7 @@ import { CitationGroundingVerifier } from "./engine/citation_grounding_verifier.
 import { extractUrlToMarkdown } from "./engine/web_extractor.mjs";
 import { scanSolidityCode } from "./engine/solidity_scanner.mjs";
 import { verifyDepositReceipt } from "./engine/deposit_verifier.mjs";
+import { fetchDepositReceiptByTxHash, DepositRpcError } from "./engine/deposit_rpc_fetcher.mjs";
 import { evaluateTreasuryFlowGuard } from "./engine/treasury_flow_guard.mjs";
 import {
   ANTSEED_SKILL_MODELS,
@@ -28,7 +29,7 @@ import {
   resolveFacilitatorSelection,
 } from "./middleware/paywall.mjs";
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 const OPENAPI_SPEC_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "openapi.json");
 let cachedOpenApiSpec = null;
 try {
@@ -535,20 +536,66 @@ app.post("/v1/scan-contract", (req, res) => {
 });
 
 // 9. POST /v1/verify-deposit - Deterministic EVM ERC-20 Deposit Receipt Verifier
-app.post("/v1/verify-deposit", (req, res) => {
+// Supports both manual `receipt` payloads AND hosted `tx_hash`-only live Base/ETH RPC lookup.
+app.post("/v1/verify-deposit", async (req, res) => {
   try {
     const payload = bodyObject(req);
-    if (!payload.receipt || !payload.expected_recipient) {
+    if (payload.rpc_url !== undefined) {
       return res.status(400).json({
         success: false,
-        error: "Missing required parameters: provide 'expected_recipient' and 'receipt'.",
+        error: "Custom 'rpc_url' is disallowed for SSRF protection. Specify canonical 'chain_id' ('8453', '1', or '84532').",
+      });
+    }
+    if (!payload.expected_recipient || typeof payload.expected_recipient !== "string") {
+      return res.status(400).json({
+        success: false,
+        error: "Missing required 'expected_recipient' EVM address.",
       });
     }
 
-    const result = verifyDepositReceipt(payload);
-    return res.json(result);
+    const hasReceipt = payload.receipt !== undefined && payload.receipt !== null;
+    const hasTxHash = payload.tx_hash !== undefined && payload.tx_hash !== null && String(payload.tx_hash).trim() !== "";
+    if (hasReceipt && hasTxHash) {
+      return res.status(400).json({
+        success: false,
+        error: "Provide either 'receipt' (offline mode) or 'tx_hash' (live RPC mode), not both.",
+      });
+    }
+
+    let effectivePayload = payload;
+    let rpcResolution = null;
+
+    if (!hasReceipt) {
+      if (!hasTxHash || typeof payload.tx_hash !== "string") {
+        return res.status(400).json({
+          success: false,
+          error: "Missing required parameters: provide 'expected_recipient' along with either 'receipt' (JSON) or 'tx_hash' (0x... for live Base/ETH RPC resolution).",
+        });
+      }
+      if (payload.current_block !== undefined) {
+        return res.status(400).json({
+          success: false,
+          error: "Do not pass 'current_block' alongside 'tx_hash'; live RPC mode always enforces the authoritative onchain block head.",
+        });
+      }
+      const resolved = await fetchDepositReceiptByTxHash(
+        { chainId: payload.chain_id ?? "8453", txHash: payload.tx_hash },
+        { fetchImpl: options.depositRpcFetchImpl || globalThis.fetch }
+      );
+      effectivePayload = {
+        ...payload,
+        receipt: resolved.receipt,
+        // Always enforce authoritative live onchain head so callers cannot spoof confirmations
+        current_block: resolved.current_block,
+      };
+      rpcResolution = resolved.rpc_resolution;
+    }
+
+    const result = verifyDepositReceipt(effectivePayload);
+    return res.json(rpcResolution ? { ...result, rpc_resolution: rpcResolution } : result);
   } catch (err) {
-    return res.status(400).json({ success: false, error: err?.message || "Deposit verification failed" });
+    const status = err instanceof DepositRpcError ? err.statusCode : 400;
+    return res.status(status).json({ success: false, error: err?.message || "Deposit verification failed" });
   }
 });
 

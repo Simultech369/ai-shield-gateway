@@ -118,8 +118,8 @@ async function runTests() {
 
   // 4. Programmatic ESM export smoke check
   assert.equal(MCP_SERVER_NAME, "ai-shield-gateway");
-  assert.equal(MCP_SERVER_VERSION, "1.3.0");
-  assert.equal(MCP_TOOLS.length, 7);
+  assert.equal(MCP_SERVER_VERSION, "1.4.0");
+  assert.equal(MCP_TOOLS.length, 8);
   const programmatic = createAiShieldMcpServer();
   const initReply = await programmatic.handleMessage({
     jsonrpc: "2.0",
@@ -207,7 +207,7 @@ async function runTests() {
 
     const lines = rpcRes.stdout.trim().split("\n").map((l) => JSON.parse(l));
     assert.equal(lines.length, 5, "Expected 5 JSON-RPC replies (notification silent)");
-    assert.equal(lines[1].result.tools.length, 7);
+    assert.equal(lines[1].result.tools.length, 8);
     const maskBody = JSON.parse(lines[2].result.content[0].text);
     assert.equal(maskBody.entities_masked, 2);
     const solBody = JSON.parse(lines[3].result.content[0].text);

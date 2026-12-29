@@ -1,6 +1,6 @@
 {
   "name": "ai-shield-api",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Zero-Leak PII Surrogate Shield, Web-to-Markdown Extractor & Cryptographic Grounding Verifier with RapidAPI and x402 Base USDC Paywall",
   "main": "src/server.mjs",
   "bin": {
@@ -11,7 +11,7 @@
     "start": "node src/server.mjs",
     "dev": "node --watch src/server.mjs",
     "mcp": "node bin/ai-shield-mcp.mjs",
-    "test": "node test/pii_shield.test.mjs && node test/web_extractor.test.mjs && node test/solidity_scanner.test.mjs && node test/deposit_verifier.test.mjs && node test/treasury_flow_guard.test.mjs && node test/antseed_skills.test.mjs && node test/mcp_server.test.mjs && node test/api.test.mjs && node packages/antseed-provider-ai-shield/scripts/build.mjs && node packages/antseed-provider-ai-shield/test/index.test.mjs && node packages/ai-shield-mcp/scripts/build.mjs && node packages/ai-shield-mcp/test/index.test.mjs",
+    "test": "node test/pii_shield.test.mjs && node test/web_extractor.test.mjs && node test/solidity_scanner.test.mjs && node test/deposit_verifier.test.mjs && node test/treasury_flow_guard.test.mjs && node test/antseed_skills.test.mjs && node test/mcp_server.test.mjs && node test/github_action.test.mjs && node test/api.test.mjs && node packages/antseed-provider-ai-shield/scripts/build.mjs && node packages/antseed-provider-ai-shield/test/index.test.mjs && node packages/ai-shield-mcp/scripts/build.mjs && node packages/ai-shield-mcp/test/index.test.mjs",
     "bazaar:check": "node scripts/trigger-bazaar-index.mjs --check --all",
     "bazaar:dry-run": "node scripts/trigger-bazaar-index.mjs --dry-run",
     "bazaar:settle": "node scripts/trigger-bazaar-index.mjs --settle",

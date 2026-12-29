@@ -617,7 +617,123 @@ async function runTests() {
       assert.equal(depRes.data.verified, true);
       assert.equal(depRes.data.verdict, "DEPOSIT_VERIFIED");
       assert.equal(depRes.data.total_amount_formatted, "5");
-      console.log("✔ POST /v1/verify-deposit verifies canonical Base Mainnet USDC deposits end-to-end");
+
+      // 11b. Hosted tx_hash-only live RPC resolution (no manual receipt needed) + SSRF rpc_url rejection
+      const rpcTx = "0x" + "ef".repeat(32);
+      const mockRpcApp = createApp({
+        facilitatorClient: createMockFacilitator(),
+        syncFacilitatorOnStart: true,
+        depositRpcFetchImpl: async (_url, init) => {
+          const body = JSON.parse(init.body);
+          if (body.method === "eth_blockNumber") {
+            return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: "0x186b9" }), { status: 200 }); // 100025
+          }
+          if (body.method === "eth_getTransactionReceipt") {
+            if (body.params[0] === "0x" + "00".repeat(32)) {
+              return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: null }), { status: 200 });
+            }
+            return new Response(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                result: {
+                  transactionHash: rpcTx,
+                  blockNumber: "0x186a0", // 100000
+                  status: "0x1",
+                  logs: [
+                    {
+                      address: BASE_USDC_CONTRACT,
+                      logIndex: "0x0",
+                      removed: false,
+                      topics: [
+                        "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+                        "0x0000000000000000000000001111111111111111111111111111111111111111",
+                        "0x000000000000000000000000" + EXPECTED_PAYEE.slice(2).toLowerCase(),
+                      ],
+                      data: "0x" + (5_000_000n).toString(16).padStart(64, "0"),
+                    },
+                  ],
+                },
+              }),
+              { status: 200 }
+            );
+          }
+          throw new Error("Unexpected RPC method");
+        },
+      });
+      const rpcServer = mockRpcApp.listen(0);
+      try {
+        const rpcPort = rpcServer.address().port;
+        const liveTxRes = await fetch(`http://localhost:${rpcPort}/v1/verify-deposit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-rapidapi-proxy-secret": "test_rapidapi_secret_123" },
+          body: JSON.stringify({
+            chain_id: "8453",
+            asset: "USDC",
+            expected_recipient: EXPECTED_PAYEE,
+            tx_hash: rpcTx,
+          }),
+        });
+        assert.equal(liveTxRes.status, 200);
+        const liveTxData = await liveTxRes.json();
+        assert.equal(liveTxData.verified, true);
+        assert.equal(liveTxData.verdict, "DEPOSIT_VERIFIED");
+        assert.equal(liveTxData.total_amount_formatted, "5");
+        assert.equal(liveTxData.rpc_resolution.source, "live_rpc");
+        assert.equal(liveTxData.rpc_resolution.current_block, 100025);
+
+        const pendingRes = await fetch(`http://localhost:${rpcPort}/v1/verify-deposit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-rapidapi-proxy-secret": "test_rapidapi_secret_123" },
+          body: JSON.stringify({
+            chain_id: "8453",
+            expected_recipient: EXPECTED_PAYEE,
+            tx_hash: "0x" + "00".repeat(32),
+          }),
+        });
+        assert.equal(pendingRes.status, 404);
+
+        const ssrfRpcRes = await fetch(`http://localhost:${rpcPort}/v1/verify-deposit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-rapidapi-proxy-secret": "test_rapidapi_secret_123" },
+          body: JSON.stringify({
+            chain_id: "8453",
+            expected_recipient: EXPECTED_PAYEE,
+            tx_hash: rpcTx,
+            rpc_url: "http://169.254.169.254/",
+          }),
+        });
+        assert.equal(ssrfRpcRes.status, 400);
+
+        // Passing current_block alongside tx_hash must be rejected (prevents confirmation-depth spoofing)
+        const spoofBlockRes = await fetch(`http://localhost:${rpcPort}/v1/verify-deposit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-rapidapi-proxy-secret": "test_rapidapi_secret_123" },
+          body: JSON.stringify({
+            chain_id: "8453",
+            expected_recipient: EXPECTED_PAYEE,
+            tx_hash: rpcTx,
+            current_block: 999999999,
+          }),
+        });
+        assert.equal(spoofBlockRes.status, 400);
+
+        // Passing BOTH receipt and tx_hash must be rejected (eliminates mode ambiguity)
+        const bothRes = await fetch(`http://localhost:${rpcPort}/v1/verify-deposit`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-rapidapi-proxy-secret": "test_rapidapi_secret_123" },
+          body: JSON.stringify({
+            chain_id: "8453",
+            expected_recipient: EXPECTED_PAYEE,
+            tx_hash: rpcTx,
+            receipt: {},
+          }),
+        });
+        assert.equal(bothRes.status, 400);
+      } finally {
+        rpcServer.close();
+      }
+      console.log("✔ POST /v1/verify-deposit verifies manual receipts & hosted tx_hash-only Base RPC deposits end-to-end");
 
       // 12. POST /v1/verify-treasury-flow (Layer 2 Rehearsal & Drain-Ratio Circuit Breaker)
       const flowRes = await request(

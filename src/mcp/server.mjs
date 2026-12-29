@@ -20,6 +20,7 @@
  */
 
 import crypto from "node:crypto";
+import net from "node:net";
 import { PiiSafeInferenceProxy, unmaskSurrogateTokens } from "../engine/pii_safe_inference_proxy.mjs";
 import { encryptSessionMap, decryptSessionMap, isPlaceholderSecret } from "../engine/session_crypto.mjs";
 import { scanSolidityCode } from "../engine/solidity_scanner.mjs";
@@ -29,7 +30,7 @@ import { CitationGroundingVerifier } from "../engine/citation_grounding_verifier
 import { runCouncilCodeReview } from "../engine/antseed_skills.mjs";
 
 export const MCP_SERVER_NAME = "ai-shield-gateway";
-export const MCP_SERVER_VERSION = "1.3.0";
+export const MCP_SERVER_VERSION = "1.4.0";
 export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(["2025-03-26", "2024-11-05"]);
 export const MAX_FRAME_BYTES = 1_048_576; // 1 MiB inbound frame cap
 export const MAX_TOOL_TEXT_CHARS = 200_000;
@@ -45,6 +46,7 @@ const TOOL_TO_REMOTE_PATH = Object.freeze({
   shield_verify_treasury_flow: "/v1/verify-treasury-flow",
   shield_verify_citations: "/v1/verify-citations",
   shield_council_review: "/v1/chat/completions",
+  shield_extract_url: "/v1/extract",
 });
 
 const LOCAL_READONLY_ANNOTATIONS = Object.freeze({
@@ -52,6 +54,13 @@ const LOCAL_READONLY_ANNOTATIONS = Object.freeze({
   destructiveHint: false,
   idempotentHint: true,
   openWorldHint: false,
+});
+
+const REMOTE_READONLY_ANNOTATIONS = Object.freeze({
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
 });
 
 export const MCP_TOOLS = Object.freeze([
@@ -111,11 +120,11 @@ export const MCP_TOOLS = Object.freeze([
     name: "shield_verify_deposit",
     title: "Deterministic EVM ERC-20 Deposit Verifier",
     description:
-      "Fail-closed EVM ERC-20 deposit receipt verifier (Base & Ethereum canonical USDC 6-dec & cbBTC 8-dec contracts, reverted tx, ERC-721 4-topic spoof, reorg, confirmation depth, and idempotency replay guards).",
+      "Fail-closed EVM ERC-20 deposit receipt verifier (Base & Ethereum canonical USDC 6-dec & cbBTC 8-dec contracts, reverted tx, ERC-721 4-topic spoof, reorg, confirmation depth, and idempotency replay guards). Pass 'receipt' for $0 offline verification, or pass 'tx_hash' with AI_SHIELD_REMOTE_URL for live Base/ETH RPC resolution.",
     annotations: LOCAL_READONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
-      required: ["expected_recipient", "receipt"],
+      required: ["expected_recipient"],
       properties: {
         chain_id: { type: "string", description: "Chain ID (e.g. '8453' for Base Mainnet, '1' for Ethereum)" },
         asset: { type: "string", description: "Canonical asset symbol (e.g. 'USDC', 'cbBTC')" },
@@ -129,6 +138,10 @@ export const MCP_TOOLS = Object.freeze([
           type: "array",
           items: { type: "string" },
           description: "Previously credited chainId:txHash:logIndex keys to reject replays",
+        },
+        tx_hash: {
+          type: "string",
+          description: "Optional 0x transaction hash for automatic live Base/Ethereum RPC resolution (requires AI_SHIELD_REMOTE_URL hosted gateway mode)",
         },
         receipt: { type: "object", description: "EVM transaction receipt JSON (transactionHash, blockNumber, status, logs)" },
       },
@@ -184,6 +197,28 @@ export const MCP_TOOLS = Object.freeze([
       },
     },
   },
+  {
+    name: "shield_extract_url",
+    title: "Hosted SSRF-Hardened Web-to-Markdown Extractor",
+    description:
+      "Extracts clean semantic Markdown with SHA-256 content hash from public HTTP(S) URLs using pinned-DNS SSRF protection, redirect downgrade blocking, and read-only DOM serialization. Requires hosted gateway mode (AI_SHIELD_REMOTE_URL).",
+    annotations: REMOTE_READONLY_ANNOTATIONS,
+    inputSchema: {
+      type: "object",
+      required: ["url"],
+      properties: {
+        url: { type: "string", description: "Public http:// or https:// URL to extract" },
+        options: {
+          type: "object",
+          properties: {
+            include_images: { type: "boolean", description: "Include safe Markdown image links" },
+            max_chars: { type: "integer", description: "Maximum output character budget" },
+            timeout_ms: { type: "integer", description: "Upstream fetch deadline in ms (500..30000)" },
+          },
+        },
+      },
+    },
+  },
 ]);
 
 const REMOTE_MCP_TOOLS = Object.freeze(
@@ -199,6 +234,43 @@ function isPlainObject(value) {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
+function isBlockedIpLiteral(rawHost) {
+  const stripped = String(rawHost || "").replace(/^\[|\]$/g, "").split("%")[0];
+  const ver = net.isIP(stripped);
+  if (ver === 4) {
+    const octets = stripped.split(".").map(Number);
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b, c] = octets;
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)))) return true;
+    if (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) return true;
+    if (a === 203 && b === 0 && c === 113) return true;
+    return false;
+  }
+  if (ver === 6) {
+    const lower = stripped.toLowerCase();
+    if (lower === "::" || lower === "::1") return true;
+    if (lower.startsWith("::ffff:") || lower.startsWith("64:ff9b:") || lower.startsWith("fc") || lower.startsWith("fd")) return true;
+    if (lower.startsWith("fe8") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb")) return true;
+    if (lower.startsWith("fec") || lower.startsWith("fed") || lower.startsWith("fee") || lower.startsWith("fef")) return true;
+    if (
+      lower.startsWith("ff") ||
+      lower.startsWith("2002:") ||
+      lower.startsWith("2001:0:") ||
+      lower.startsWith("2001:0000:") ||
+      lower.startsWith("2001:db8:") ||
+      lower.startsWith("100::")
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+
 export function formatCliHelp(binName = "ai-shield-mcp") {
   return [
     `${binName} v${MCP_SERVER_VERSION} — Zero-MCP-SDK Security & Privacy MCP Server (stdio JSON-RPC 2.0)`,
@@ -208,7 +280,7 @@ export function formatCliHelp(binName = "ai-shield-mcp") {
     `  ${binName} --help | -h                      Show this help message and exit`,
     `  ${binName} --version | -v                   Print server version and exit`,
     "",
-    "Tools (7 deterministic engines with SHA-256 evidence receipts):",
+    "Tools (7 offline $0 deterministic engines + 1 hosted SSRF-hardened extractor):",
     ...MCP_TOOLS.map((t) => `  - ${t.name.padEnd(28)} ${t.title}`),
     "",
     "Optional Environment Variables (Opt-In Remote HTTPS Gateway Mode):",
@@ -373,8 +445,16 @@ export function validateToolArguments(name, args) {
     }
 
     case "shield_verify_deposit": {
-      if (typeof args.expected_recipient !== "string" || !args.expected_recipient.trim() || !isPlainObject(args.receipt)) {
-        return "Missing required parameters: provide 'expected_recipient' string and 'receipt' object.";
+      if (typeof args.expected_recipient !== "string" || !args.expected_recipient.trim()) {
+        return "Missing required 'expected_recipient' EVM address string.";
+      }
+      const hasReceipt = isPlainObject(args.receipt);
+      const hasTxHash = typeof args.tx_hash === "string" && args.tx_hash.trim().length > 0;
+      if (!hasReceipt && !hasTxHash) {
+        return "Missing required parameters: provide 'expected_recipient' along with either 'receipt' (object) or 'tx_hash' (0x... for hosted live RPC mode).";
+      }
+      if (hasTxHash && !/^0x[0-9a-f]{64}$/i.test(args.tx_hash.trim())) {
+        return "Invalid 'tx_hash': expected a 32-byte 0x-prefixed hex hash.";
       }
       return null;
     }
@@ -416,6 +496,42 @@ export function validateToolArguments(name, args) {
       }
       if (code.length > MAX_TOOL_TEXT_CHARS) {
         return `'code' exceeds maximum length of ${MAX_TOOL_TEXT_CHARS} chars.`;
+      }
+      return null;
+    }
+
+    case "shield_extract_url": {
+      const { url, options: extractOptions } = args;
+      if (typeof url !== "string" || !url.trim()) {
+        return "Missing required 'url' string to extract.";
+      }
+      if (url.length > 4096) {
+        return "'url' exceeds maximum length of 4096 chars.";
+      }
+      if (extractOptions !== undefined && !isPlainObject(extractOptions)) {
+        return "'options' must be a JSON object.";
+      }
+      let parsed;
+      try {
+        parsed = new URL(url.trim());
+      } catch {
+        return "'url' must be a valid HTTP(S) URL.";
+      }
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        return "'url' must use http:// or https://.";
+      }
+      if (parsed.username || parsed.password) {
+        return "'url' must not contain embedded credentials.";
+      }
+      const host = parsed.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+      if (
+        host === "localhost" ||
+        host.endsWith(".localhost") ||
+        host.endsWith(".local") ||
+        host.endsWith(".internal") ||
+        isBlockedIpLiteral(host)
+      ) {
+        return "SSRF preflight blocked internal or private host.";
       }
       return null;
     }
@@ -520,6 +636,15 @@ export function createAiShieldMcpServer(options = {}) {
       }
 
       case "shield_verify_deposit": {
+        if (!isPlainObject(args.receipt)) {
+          return toolFailure(
+            "Live 'tx_hash' RPC resolution requires hosted gateway mode. Set AI_SHIELD_REMOTE_URL=https://ai-shield-gateway-7zlt.onrender.com (x402 Base Mainnet $0.05 USDC or RapidAPI key), or pass a pre-fetched 'receipt' object for $0 offline verification.",
+            {
+              hosted_gateway_required: true,
+              recommended_remote_url: "https://ai-shield-gateway-7zlt.onrender.com",
+            }
+          );
+        }
         return toolSuccess(verifyDepositReceipt(args));
       }
 
@@ -542,6 +667,16 @@ export function createAiShieldMcpServer(options = {}) {
 
       case "shield_council_review": {
         return toolSuccess(runCouncilCodeReview(args.code));
+      }
+
+      case "shield_extract_url": {
+        return toolFailure(
+          "'shield_extract_url' performs live pinned-DNS SSRF-hardened web extraction and requires hosted gateway mode. Set AI_SHIELD_REMOTE_URL=https://ai-shield-gateway-7zlt.onrender.com (x402 Base Mainnet $0.05 USDC or RapidAPI key) to enable it.",
+          {
+            hosted_gateway_required: true,
+            recommended_remote_url: "https://ai-shield-gateway-7zlt.onrender.com",
+          }
+        );
       }
 
       default:

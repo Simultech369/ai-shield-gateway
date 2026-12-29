@@ -30,7 +30,7 @@ Every protected route fails closed on malformed input and emits tamper-evident S
 | `POST /v1/unmask` | Restore masked entities from completions | Authenticated decryption; tampered tokens rejected |
 | `POST /v1/chat/completions` | Drop-in OpenAI privacy proxy | Masks PII on egress, forwards to allowlisted `openai`/`groq`, re-hydrates on ingress |
 | `POST /v1/proxy` | Prompt-string or messages privacy proxy | Same zero-leak boundary with cryptographic audit receipt |
-| `POST /v1/verify-deposit` | Deterministic EVM ERC-20 deposit verifier | BigInt-exact Base/ETH USDC (6 dec) & cbBTC (8 dec); blocks fake token logs, reverted txs, 4-topic ERC-721 spoofs, reorgs & replays |
+| `POST /v1/verify-deposit` | Deterministic EVM ERC-20 deposit verifier | BigInt-exact Base/ETH USDC (6 dec) & cbBTC (8 dec); accepts manual `receipt` **or hosted `tx_hash`-only live Base/ETH RPC resolution**; blocks fake token logs, reverted txs, 4-topic ERC-721 spoofs, reorgs & replays |
 | `POST /v1/verify-treasury-flow` | Layer 2 rehearsal & 99%-drain circuit breaker | Onchain-delta conservation, drain-ratio HITL gate (`HOLD_FOR_HITL_REVIEW` / `HALT_CRITICAL_BREACH`), multi-day rehearsal & rapid multi-wallet fan-out guards |
 | `POST /v1/scan-contract` | Solidity invariant & deposit-bug linter | Linear-time balanced parser (~2 ms on 190 KB adversarial ReDoS inputs) |
 | `POST /v1/extract` | AI-agent Web-to-Markdown extractor | SSRF guard blocking private IPv4/IPv6/CGNAT, DNS rebinding, unsafe redirects & >2 MB payloads |
@@ -129,8 +129,21 @@ flowchart TB
   - **`council-code-review`** — CouncilEngine-aligned offline CWE & anti-wrapper static review + SHA-256 receipt (no upstream LLM key needed)
 
 ### Rail 4: Zero-MCP-SDK Standalone MCP Server (`@simultech369/ai-shield-mcp`)
-- Run via `npx -y @simultech369/ai-shield-mcp` (from [`packages/ai-shield-mcp`](./packages/ai-shield-mcp), or locally via `npm run mcp`) in Claude Desktop, Claude Code (`claude mcp add ai-shield -- npx -y @simultech369/ai-shield-mcp`), Cursor, Windsurf, Cline, or Antigravity to expose all **7 deterministic security & privacy tools** over stdio JSON-RPC 2.0 (`2025-03-26` & `2024-11-05`, zero external MCP SDK deps, auto-detecting NDJSON and `Content-Length` framing):
-  - `shield_mask_pii`, `shield_unmask_pii`, `shield_scan_solidity`, `shield_verify_deposit`, `shield_verify_treasury_flow`, `shield_verify_citations` (zero filesystem access), and `shield_council_review`
+- Run via `npx -y @simultech369/ai-shield-mcp` (from [`packages/ai-shield-mcp`](./packages/ai-shield-mcp), or locally via `npm run mcp`) in Claude Desktop, Claude Code (`claude mcp add ai-shield -- npx -y @simultech369/ai-shield-mcp`), Cursor, Windsurf, Cline, or Antigravity to expose **8 deterministic security & privacy tools** over stdio JSON-RPC 2.0 (`2025-03-26` & `2024-11-05`, zero external MCP SDK deps, auto-detecting NDJSON and `Content-Length` framing):
+  - **7 offline `$0` tools:** `shield_mask_pii`, `shield_unmask_pii`, `shield_scan_solidity`, `shield_verify_deposit` (receipt mode), `shield_verify_treasury_flow`, `shield_verify_citations` (zero filesystem access), and `shield_council_review`
+  - **Hosted-only capabilities (opt-in via `AI_SHIELD_REMOTE_URL`):** `shield_extract_url` (pinned-DNS SSRF-hardened Web-to-Markdown extractor) and `tx_hash`-only live Base/Ethereum RPC resolution in `shield_verify_deposit`
+
+### Rail 5: Reusable Zero-Dependency GitHub Action (`action.yml`)
+- Drop into any repo's `.github/workflows/ai-shield.yml` to run deterministic Solidity deposit-bug scanning, CouncilEngine CWE auditing, and secret-leak detection on every PR with signed SHA-256 receipts (zero `npm install`, runs natively on `node20`):
+```yaml
+- uses: Simultech369/ai-shield-gateway@v1.4.0
+  with:
+    fail-on: critical        # critical | high | medium | none
+    scan-solidity: true
+    scan-cwe: true
+    scan-secrets: true
+    post-pr-comment: true
+```
 - **Offline by default ($0, zero network egress, zero third-party runtime imports):** executes all 7 engines locally in-process.
 - **Opt-in Remote Gateway Mode:** set `AI_SHIELD_REMOTE_URL=https://ai-shield-gateway-7zlt.onrender.com` (plus `AI_SHIELD_API_KEY` or `AI_SHIELD_RAPIDAPI_SECRET`); enforces HTTPS + `redirect: "error"` and decodes `402` x402 challenges via `@simultech369/dizzy-control-plane` without auto-spending funds.
 - **Glama MCP Directory & Online Inspector:** View the live listing on [Glama (`Simultech369/ai-shield-gateway`)](https://glama.ai/mcp/servers/Simultech369/ai-shield-gateway) to browse all 7 tools, check its quality score, or test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) before installing. Also published on the Official MCP Registry (`io.github.Simultech369/ai-shield-mcp`).

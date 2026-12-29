@@ -323,7 +323,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["expected_recipient", "receipt"],
+                "required": ["expected_recipient"],
                 "properties": {
                   "chain_id": { "type": "string", "example": "8453" },
                   "asset": { "type": "string", "example": "USDC" },
@@ -334,6 +334,7 @@
                   "min_confirmations": { "type": "integer", "example": 12 },
                   "current_block": { "type": "integer" },
                   "consumed_idempotency_keys": { "type": "array", "items": { "type": "string" } },
+                  "tx_hash": { "type": "string", "description": "Optional 0x transaction hash for automatic live Base or Ethereum RPC lookup" },
                   "receipt": { "type": "object" }
                 }
               }
