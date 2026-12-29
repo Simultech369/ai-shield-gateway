@@ -65,6 +65,19 @@ export class CitationGroundingVerifier {
 
     for (let i = 0; i < citations.length; i++) {
       const cit = citations[i];
+      if (!cit || typeof cit !== "object" || Array.isArray(cit)) {
+        verificationResults.push({
+          citation_index: i,
+          file_path: "",
+          claimed_quote: "",
+          claimed_lines: [],
+          status: "INVALID_CITATION_OBJECT",
+          verified: false,
+          details: "Citation entry must be a JSON object",
+        });
+        phantomCitations++;
+        continue;
+      }
       const res = this._verifySingleCitation(cit, contextPackets);
       verificationResults.push({
         citation_index: i,
@@ -121,9 +134,13 @@ export class CitationGroundingVerifier {
   }
 
   _verifySingleCitation(cit, contextPackets = {}) {
+    if (!cit || typeof cit !== "object" || Array.isArray(cit)) {
+      return { status: "INVALID_CITATION_OBJECT", verified: false, details: "Citation entry must be a JSON object" };
+    }
     const filePath = String(cit.file_path || cit.file || "").trim();
     const quote = String(cit.quote || cit.exact_quote || "").trim();
-    const lines = Array.isArray(cit.lines) ? cit.lines : [cit.start_line, cit.end_line].filter((n) => typeof n === "number");
+    const rawLines = Array.isArray(cit.lines) ? cit.lines : [cit.start_line, cit.end_line];
+    const lines = rawLines.filter((n) => typeof n === "number" && Number.isFinite(n)).map((n) => Math.trunc(n));
 
     if (!quote) {
       return { status: "EMPTY_QUOTE", verified: false, details: "No quote string supplied" };
@@ -150,8 +167,10 @@ export class CitationGroundingVerifier {
     }
 
     const docLines = docContent.split(/\r?\n/);
-    const startLine = lines[0] ? Math.max(1, lines[0]) : null;
-    const endLine = lines[1] ? Math.min(docLines.length, lines[1]) : startLine;
+    const startLine = lines.length >= 1 ? Math.max(1, lines[0]) : null;
+    const endLine = startLine !== null
+      ? Math.max(startLine, lines.length >= 2 ? Math.min(docLines.length, lines[1]) : Math.min(docLines.length, startLine))
+      : null;
 
     // 2. Check Line Bounds if specified
     if (startLine && startLine > docLines.length) {
@@ -174,23 +193,71 @@ export class CitationGroundingVerifier {
       }
     }
 
-    // 4. Search Entire Document for Quote
+    // 4. Search Entire Document for Quote in O(N) time & O(N) memory (zero quadratic slice/join DoS)
     const fullText = docContent;
-    if (fullText.includes(quote) || fullText.replace(/\s+/g, " ").includes(quote.replace(/\s+/g, " "))) {
-      const quoteLines = quote.split(/\r?\n/).length;
-      for (let idx = 0; idx < docLines.length; idx++) {
-        const slice = docLines.slice(idx, idx + quoteLines).join("\n");
-        if (slice.includes(quote) || slice.replace(/\s+/g, " ").includes(quote.replace(/\s+/g, " "))) {
-          return {
-            status: "LINE_DRIFT",
-            verified: false,
-            claimed_lines: lines,
-            actual_lines: [idx + 1, idx + quoteLines],
-            details: `Quote found at lines [${idx + 1}, ${idx + quoteLines}] instead of claimed line ${startLine || "unspecified"}`
-          };
+    const lineOffsets = [0];
+    for (let i = 0; i < fullText.length; i++) {
+      if (fullText.charCodeAt(i) === 10) lineOffsets.push(i + 1);
+    }
+    const lineAtOffset = (charIdx) => {
+      let lo = 0;
+      let hi = lineOffsets.length - 1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        if (lineOffsets[mid] <= charIdx) lo = mid + 1;
+        else hi = mid - 1;
+      }
+      return Math.max(1, hi + 1);
+    };
+
+    const exactPos = fullText.indexOf(quote);
+    if (exactPos !== -1) {
+      const actualStart = lineAtOffset(exactPos);
+      const actualEnd = lineAtOffset(exactPos + Math.max(0, quote.length - 1));
+      return {
+        status: "LINE_DRIFT",
+        verified: false,
+        claimed_lines: lines,
+        actual_lines: [actualStart, actualEnd],
+        details: `Quote found at lines [${actualStart}, ${actualEnd}] instead of claimed line ${startLine || "unspecified"}`,
+      };
+    }
+
+    const normQuote = quote.replace(/\s+/g, " ").trim();
+    if (normQuote.length > 0) {
+      const normChars = [];
+      const normLineMap = [];
+      let currentLine = 1;
+      let prevWasSpace = true;
+      for (let i = 0; i < fullText.length; i++) {
+        const code = fullText.charCodeAt(i);
+        const isWs = code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11;
+        if (isWs) {
+          if (!prevWasSpace) {
+            normChars.push(" ");
+            normLineMap.push(currentLine);
+            prevWasSpace = true;
+          }
+          if (code === 10) currentLine++;
+        } else {
+          normChars.push(fullText[i]);
+          normLineMap.push(currentLine);
+          prevWasSpace = false;
         }
       }
-      return { status: "LINE_DRIFT", verified: false, details: "Quote found in document with line offset" };
+      const normDoc = normChars.join("");
+      const normPos = normDoc.indexOf(normQuote);
+      if (normPos !== -1) {
+        const actualStart = normLineMap[normPos] || 1;
+        const actualEnd = normLineMap[normPos + Math.max(0, normQuote.length - 1)] || actualStart;
+        return {
+          status: "LINE_DRIFT",
+          verified: false,
+          claimed_lines: lines,
+          actual_lines: [actualStart, actualEnd],
+          details: `Quote found at lines [${actualStart}, ${actualEnd}] instead of claimed line ${startLine || "unspecified"}`,
+        };
+      }
     }
 
     // 5. Quote not found anywhere in document

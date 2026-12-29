@@ -5,7 +5,7 @@
  * - Detects sensitive PII: emails, crypto addresses, API keys, local filesystem paths, IP addresses
  * - Bijectively maps detected entities to deterministic surrogate tokens (e.g. {{SURROGATE_EMAIL_1}})
  * - Preserves co-reference: identical occurrences map to the same surrogate token
- * - Reversibly unmasks / re-hydrates surrogate tokens in LLM responses
+ * - Reversibly unmasks / re-hydrates surrogate tokens in LLM responses in a single O(N) pass
  * - Emits cryptographic PiiInferenceProxyReceipts with zero-leakage guarantees
  *
  * Schema: dizzy.pii_inference_proxy_receipt.v1
@@ -15,12 +15,14 @@
 import crypto from "node:crypto";
 
 export const PII_INFERENCE_PROXY_RECEIPT_SCHEMA = "dizzy.pii_inference_proxy_receipt.v1";
+export const SURROGATE_TOKEN_RE = /\{\{SURROGATE_[A-Z_]{1,32}_\d{1,12}\}\}/g;
 
 // Bounded, lookbehind-anchored patterns to prevent O(n^2) catastrophic backtracking (ReDoS)
 const PATTERNS = Object.freeze({
   SECRET_KEY: /(?:\bBearer[ \t]+[A-Za-z0-9\-._~+/]{8,512}={0,2}|(?<![A-Za-z0-9_-])(?:sk-(?:proj|svcacct|admin|ant|or)-[a-zA-Z0-9_-]{20,256}|sk-[a-zA-Z0-9]{20,256}|gsk_[a-zA-Z0-9]{20,256}|gh[pousr]_[a-zA-Z0-9]{36,255}|github_pat_[a-zA-Z0-9_]{22,255}|AKIA[0-9A-Z]{16}|ey[A-Za-z0-9_-]{4,512}\.ey[A-Za-z0-9_-]{4,1024}\.[A-Za-z0-9_-]{8,512})(?![A-Za-z0-9_-]))/g,
-  // A raw 32-byte hex key looks exactly like a tx or block hash, so only the labelled form is masked.
+  // A raw 32-byte hex key looks exactly like a tx or block hash, so only the labelled form is masked initially.
   LABELLED_PRIVATE_KEY: /(?<=(?:private|priv|secret)[ _-]?key["'`]?[ \t]{0,4}(?:[:=]|is[ \t])?[ \t]{0,4}["'`]?)(?:0x)?[a-f0-9]{64}(?![a-z0-9])/gi,
+  BARE_HEX_32: /(?<![a-zA-Z0-9])(?:0x)?[a-fA-F0-9]{64}(?![a-zA-Z0-9])/g,
   ETH_ADDRESS: /\b0x[a-fA-F0-9]{40}\b/g,
   EMAIL: /(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]{1,64}@(?:[a-zA-Z0-9-]{1,63}\.){1,8}[a-zA-Z]{2,24}(?![a-zA-Z0-9.-])/g,
   LOCAL_PATH_WIN: /[A-Za-z]:\\(?:Users|Documents and Settings)\\[a-zA-Z0-9_.-]{1,128}(?:\\[a-zA-Z0-9_.-]{1,128}){0,16}/g,
@@ -32,6 +34,10 @@ function sha256Hex(text) {
   return crypto.createHash("sha256").update(String(text ?? ""), "utf8").digest("hex");
 }
 
+function normalizeHex64(candidate) {
+  return (candidate.startsWith("0x") || candidate.startsWith("0X") ? candidate.slice(2) : candidate).toLowerCase();
+}
+
 function stableJson(value) {
   if (value === null || value === undefined) return "null";
   if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(",")}]`;
@@ -41,12 +47,32 @@ function stableJson(value) {
   return JSON.stringify(value);
 }
 
+/**
+ * Single-pass O(N) surrogate token unmasking (never re-scans substituted original text).
+ */
+export function unmaskSurrogateTokens(text, tokenToOriginal) {
+  if (typeof text !== "string" || !tokenToOriginal || tokenToOriginal.size === 0) {
+    return { unmaskedText: text, restoredCount: 0 };
+  }
+  let restoredCount = 0;
+  const unmaskedText = text.replace(SURROGATE_TOKEN_RE, (token) => {
+    if (tokenToOriginal.has(token)) {
+      restoredCount++;
+      return tokenToOriginal.get(token);
+    }
+    return token;
+  });
+  return { unmaskedText, restoredCount };
+}
+
 export class PiiMaskingSession {
   constructor(sessionId = null) {
     this.sessionId = sessionId || `pii_sess_${crypto.randomUUID().slice(0, 8)}`;
     this.tokenToOriginal = new Map();
     this.originalToToken = new Map();
-    this._labelledPrivateKeys = new Set();
+    this._escapedLiteralToToken = new Map();
+    this._escapedCount = 0;
+    this._labelledPrivateKeyHexes = new Set();
     this.categoryCounts = {
       SECRET_KEY: 0,
       ETH_ADDRESS: 0,
@@ -74,24 +100,44 @@ export class PiiMaskingSession {
     return token;
   }
 
+  _escapeLiteralSurrogate(literalToken) {
+    if (this._escapedLiteralToToken.has(literalToken)) {
+      return this._escapedLiteralToToken.get(literalToken);
+    }
+    this._escapedCount += 1;
+    const escapedToken = `{{SURROGATE_ESCAPED_${this._escapedCount}}}`;
+    this._escapedLiteralToToken.set(literalToken, escapedToken);
+    this.tokenToOriginal.set(escapedToken, literalToken);
+    return escapedToken;
+  }
+
+  seedLabelledPrivateKeys(text) {
+    if (typeof text !== "string" || !text) return;
+    for (const match of text.matchAll(PATTERNS.LABELLED_PRIVATE_KEY)) {
+      this._labelledPrivateKeyHexes.add(normalizeHex64(match[0]));
+    }
+  }
+
   maskText(text) {
     if (typeof text !== "string") return text;
-    let masked = text;
+    // 0. Escape any pre-existing literal {{SURROGATE_*}} tokens in untrusted input so they
+    // cannot collide with or exfiltrate real masked secrets on ingress unmasking (bijective over Σ*).
+    let masked = text.replace(SURROGATE_TOKEN_RE, (m) => this._escapeLiteralSurrogate(m));
 
     // 1. Secrets & Auth Tokens
     masked = masked.replace(PATTERNS.SECRET_KEY, (m) => this._getOrCreateToken("SECRET_KEY", m));
     masked = masked.replace(PATTERNS.LABELLED_PRIVATE_KEY, (m) => {
-      this._labelledPrivateKeys.add(m);
+      this._labelledPrivateKeyHexes.add(normalizeHex64(m));
       return this._getOrCreateToken("SECRET_KEY", m);
     });
-    // Mask subsequent bare repeats of any private key already confirmed as labelled in this session
-    for (const secret of this._labelledPrivateKeys) {
-      if (masked.includes(secret)) {
-        const token = this.originalToToken.get(secret);
-        const parts = masked.split(secret);
-        this.totalEntitiesMasked += parts.length - 1;
-        masked = parts.join(token);
-      }
+    // Mask subsequent bare/0x-prefixed/case-variant repeats of any private key already confirmed as labelled in this session
+    if (this._labelledPrivateKeyHexes.size > 0) {
+      masked = masked.replace(PATTERNS.BARE_HEX_32, (m) => {
+        if (this._labelledPrivateKeyHexes.has(normalizeHex64(m))) {
+          return this._getOrCreateToken("SECRET_KEY", m);
+        }
+        return m;
+      });
     }
 
     // 2. Ethereum / Hex Addresses
@@ -111,12 +157,7 @@ export class PiiMaskingSession {
   }
 
   unmaskText(text) {
-    if (typeof text !== "string") return text;
-    let unmasked = text;
-    for (const [token, original] of this.tokenToOriginal.entries()) {
-      unmasked = unmasked.split(token).join(original);
-    }
-    return unmasked;
+    return unmaskSurrogateTokens(text, this.tokenToOriginal).unmaskedText;
   }
 }
 
@@ -141,6 +182,29 @@ export class PiiSafeInferenceProxy {
     }
 
     if (Array.isArray(input)) {
+      // Pre-pass across all messages & tool_calls so bare repeats of a labelled private key
+      // appearing in an EARLIER message are still masked before egress.
+      for (const msg of input) {
+        if (!msg || typeof msg !== "object") continue;
+        if (typeof msg.content === "string") session.seedLabelledPrivateKeys(msg.content);
+        else if (Array.isArray(msg.content)) {
+          for (const part of msg.content) {
+            if (typeof part === "string") session.seedLabelledPrivateKeys(part);
+            else if (part && typeof part === "object" && typeof part.text === "string") {
+              session.seedLabelledPrivateKeys(part.text);
+            }
+          }
+        }
+        if (typeof msg.text === "string") session.seedLabelledPrivateKeys(msg.text);
+        if (Array.isArray(msg.tool_calls)) {
+          for (const tc of msg.tool_calls) {
+            if (typeof tc?.function?.arguments === "string") {
+              session.seedLabelledPrivateKeys(tc.function.arguments);
+            }
+          }
+        }
+      }
+
       const maskedInput = input.map((msg) => {
         if (!msg || typeof msg !== "object") return msg;
         const out = { ...msg };
@@ -158,6 +222,17 @@ export class PiiSafeInferenceProxy {
         }
         if (typeof out.text === "string") {
           out.text = session.maskText(out.text);
+        }
+        if (Array.isArray(out.tool_calls)) {
+          out.tool_calls = out.tool_calls.map((tc) => {
+            if (tc && typeof tc === "object" && tc.function && typeof tc.function.arguments === "string") {
+              return {
+                ...tc,
+                function: { ...tc.function, arguments: session.maskText(tc.function.arguments) },
+              };
+            }
+            return tc;
+          });
         }
         return out;
       });
@@ -215,7 +290,7 @@ export class PiiSafeInferenceProxy {
       timestamp: timestampIso,
       provider,
       entities_masked_count: session.totalEntitiesMasked,
-      unique_entities_count: session.tokenToOriginal.size,
+      unique_entities_count: session.originalToToken.size,
       category_breakdown: { ...session.categoryCounts },
       outbound_payload_sha256: outboundSha256,
       inbound_payload_sha256: inboundSha256,

@@ -1,0 +1,66 @@
+{
+  "name": "@simultech369/ai-shield-mcp",
+  "version": "0.1.0",
+  "mcpName": "io.github.Simultech369/ai-shield-mcp",
+  "description": "Zero-MCP-SDK security & privacy MCP server exposing 7 deterministic offline tools (AES-256-GCM PII proxy, Solidity deposit-bug scanner, EVM USDC/cbBTC deposit verifier, Layer 2 treasury 99%-drain circuit breaker, RAG citation grounding, CouncilEngine CWE review) with SHA-256 receipts",
+  "type": "module",
+  "bin": {
+    "ai-shield-mcp": "./bin/ai-shield-mcp.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./server.json": "./server.json"
+  },
+  "files": [
+    "bin/",
+    "dist/",
+    "server.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Simultech369/ai-shield-gateway.git",
+    "directory": "packages/ai-shield-mcp"
+  },
+  "homepage": "https://github.com/Simultech369/ai-shield-gateway/tree/master/packages/ai-shield-mcp",
+  "bugs": {
+    "url": "https://github.com/Simultech369/ai-shield-gateway/issues"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && node test/index.test.mjs",
+    "prepack": "npm test"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "pii-masking",
+    "privacy",
+    "solidity",
+    "smart-contracts",
+    "x402",
+    "base",
+    "usdc",
+    "cbbtc",
+    "treasury-guard",
+    "citation-grounding",
+    "security",
+    "claude-desktop",
+    "cursor"
+  ],
+  "author": "Simultech369",
+  "license": "MIT",
+  "dependencies": {
+    "@simultech369/dizzy-control-plane": "^0.2.0"
+  }
+}

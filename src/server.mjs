@@ -4,7 +4,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { PiiSafeInferenceProxy, verifyPiiInferenceProxyReceipt } from "./engine/pii_safe_inference_proxy.mjs";
+import {
+  PiiSafeInferenceProxy,
+  unmaskSurrogateTokens,
+  verifyPiiInferenceProxyReceipt,
+} from "./engine/pii_safe_inference_proxy.mjs";
 import { CitationGroundingVerifier } from "./engine/citation_grounding_verifier.mjs";
 import { extractUrlToMarkdown } from "./engine/web_extractor.mjs";
 import { scanSolidityCode } from "./engine/solidity_scanner.mjs";
@@ -185,18 +189,11 @@ app.post("/v1/unmask", (req, res) => {
       return res.status(400).json({ error: "Invalid or corrupted recovery_token." });
     }
 
-    let unmasked = text;
-    let restoredCount = 0;
-    for (const [token, original] of tokenToOriginal.entries()) {
-      if (unmasked.includes(token)) {
-        unmasked = unmasked.split(token).join(original);
-        restoredCount++;
-      }
-    }
+    const { unmaskedText, restoredCount } = unmaskSurrogateTokens(text, tokenToOriginal);
 
     return res.json({
       success: true,
-      unmasked_text: unmasked,
+      unmasked_text: unmaskedText,
       entities_restored: restoredCount,
     });
   } catch (err) {

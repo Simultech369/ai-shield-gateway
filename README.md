@@ -94,9 +94,11 @@ flowchart TB
     Caller -->|"Web2 API Key"| Rapid["Rail 1: RapidAPI Marketplace<br/>Credit card billing · X-RapidAPI-Proxy-Secret"]
     Caller -->|"HTTP 402 + EIP-3009 USDC"| X402["Rail 2: x402 v2 on Base Mainnet (eip155:8453)<br/>$0.05 USDC · Bazaar JSON schemas · CDP Facilitator"]
     Caller -->|"P2P OpenAI Skills (Base USDC)"| Antseed["Rail 3: Antseed P2P Seller Plugin<br/>@simultech369/antseed-provider-ai-shield · 5 Skills"]
+    Caller -->|"MCP JSON-RPC 2.0 (stdio)"| Mcp["Rail 4: Standalone MCP Package<br/>npx -y @simultech369/ai-shield-mcp · 7 Tools"]
     Rapid --> Engine["AI Shield Gateway Engine<br/>PII Proxy · Deposit Verifier · Treasury Guard · Solidity Linter · Extractor · Grounding"]
     X402 --> Engine
     Antseed --> Engine
+    Mcp --> Engine
     Engine --> Receipt["Signed SHA-256 Evidence Receipt"]
 ```
 
@@ -125,17 +127,17 @@ flowchart TB
   - **`shield-treasury-guard`** — Layer 2 stateful rehearsal & 99%-drain velocity circuit breaker + SHA-256 receipt (no upstream LLM key needed)
   - **`council-code-review`** — CouncilEngine-aligned offline CWE & anti-wrapper static review + SHA-256 receipt (no upstream LLM key needed)
 
-### Rail 4: Zero-MCP-SDK Local & Remote MCP Server (`bin/ai-shield-mcp.mjs`)
-- Run `npm run mcp` (or configure `node bin/ai-shield-mcp.mjs` in Claude Desktop, Cursor, Windsurf, Cline, or Antigravity) to expose all **7 deterministic security & privacy tools** over stdio JSON-RPC 2.0 (`2025-03-26` & `2024-11-05`, zero external MCP SDK deps, auto-detecting NDJSON and `Content-Length` framing):
+### Rail 4: Zero-MCP-SDK Standalone MCP Server (`@simultech369/ai-shield-mcp`)
+- Run via `npx -y @simultech369/ai-shield-mcp` (from [`packages/ai-shield-mcp`](./packages/ai-shield-mcp), or locally via `npm run mcp`) in Claude Desktop, Claude Code (`claude mcp add ai-shield -- npx -y @simultech369/ai-shield-mcp`), Cursor, Windsurf, Cline, or Antigravity to expose all **7 deterministic security & privacy tools** over stdio JSON-RPC 2.0 (`2025-03-26` & `2024-11-05`, zero external MCP SDK deps, auto-detecting NDJSON and `Content-Length` framing):
   - `shield_mask_pii`, `shield_unmask_pii`, `shield_scan_solidity`, `shield_verify_deposit`, `shield_verify_treasury_flow`, `shield_verify_citations` (zero filesystem access), and `shield_council_review`
 - **Offline by default ($0, zero network egress, zero third-party runtime imports):** executes all 7 engines locally in-process.
 - **Opt-in Remote Gateway Mode:** set `AI_SHIELD_REMOTE_URL=https://ai-shield-gateway-7zlt.onrender.com` (plus `AI_SHIELD_API_KEY` or `AI_SHIELD_RAPIDAPI_SECRET`); enforces HTTPS + `redirect: "error"` and decodes `402` x402 challenges via `@simultech369/dizzy-control-plane` without auto-spending funds.
 ```json
 {
   "mcpServers": {
-    "ai-shield-gateway": {
-      "command": "node",
-      "args": ["/path/to/ai-shield-gateway/bin/ai-shield-mcp.mjs"]
+    "ai-shield": {
+      "command": "npx",
+      "args": ["-y", "@simultech369/ai-shield-mcp"]
     }
   }
 }

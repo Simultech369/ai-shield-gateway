@@ -1,0 +1,49 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.Simultech369/ai-shield-mcp",
+  "description": "Offline PII proxy, Solidity scanner, EVM deposit & treasury circuit-breaker MCP server.",
+  "repository": {
+    "url": "https://github.com/Simultech369/ai-shield-gateway",
+    "source": "github",
+    "subfolder": "packages/ai-shield-mcp"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@simultech369/ai-shield-mcp",
+      "version": "0.1.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "AI_SHIELD_REMOTE_URL",
+          "description": "Optional HTTPS gateway URL to switch from default $0 offline execution to remote mode.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "AI_SHIELD_API_KEY",
+          "description": "Optional Bearer API key when using AI_SHIELD_REMOTE_URL.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "AI_SHIELD_RAPIDAPI_SECRET",
+          "description": "Optional RapidAPI proxy secret when routing remote mode via RapidAPI.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "SESSION_SECRET",
+          "description": "Optional >=16-char secret for persistent AES-256-GCM PII recovery tokens across restarts.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

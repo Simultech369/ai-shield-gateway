@@ -6,12 +6,118 @@ function sha256Hex(text) {
   return crypto.createHash("sha256").update(String(text ?? ""), "utf8").digest("hex");
 }
 
+/**
+ * Single linear-time O(N) Solidity comment & string literal masker that replaces comment
+ * and string contents with ASCII spaces while preserving exact '\n' positions and quotes.
+ * Eliminates inline block-comment evasion (`/* *\/ tx.origin`), multiline comment FPs,
+ * URL-in-comment/string FPs, and brace-in-string/comment balanced-scanner spoofing.
+ */
+export function sanitizeSolidityPreserveLines(source) {
+  const len = source.length;
+  const out = new Array(len);
+  let i = 0;
+  while (i < len) {
+    const ch = source.charCodeAt(i);
+    // Line comment //...
+    if (ch === 47 && i + 1 < len && source.charCodeAt(i + 1) === 47) {
+      out[i] = " ";
+      out[i + 1] = " ";
+      i += 2;
+      while (i < len && source.charCodeAt(i) !== 10) {
+        out[i] = " ";
+        i++;
+      }
+      continue;
+    }
+    // Block comment /* ... */
+    if (ch === 47 && i + 1 < len && source.charCodeAt(i + 1) === 42) {
+      out[i] = " ";
+      out[i + 1] = " ";
+      i += 2;
+      while (i < len) {
+        if (source.charCodeAt(i) === 42 && i + 1 < len && source.charCodeAt(i + 1) === 47) {
+          out[i] = " ";
+          out[i + 1] = " ";
+          i += 2;
+          break;
+        }
+        out[i] = source.charCodeAt(i) === 10 ? "\n" : " ";
+        i++;
+      }
+      continue;
+    }
+    // Double-quoted or single-quoted string literal
+    if (ch === 34 || ch === 39) {
+      const quoteChar = ch;
+      out[i] = source[i];
+      i++;
+      while (i < len) {
+        const c = source.charCodeAt(i);
+        if (c === 92 && i + 1 < len) {
+          // Escaped char inside string
+          out[i] = " ";
+          out[i + 1] = source.charCodeAt(i + 1) === 10 ? "\n" : " ";
+          i += 2;
+          continue;
+        }
+        if (c === quoteChar) {
+          out[i] = source[i];
+          i++;
+          break;
+        }
+        out[i] = c === 10 ? "\n" : " ";
+        i++;
+      }
+      continue;
+    }
+    out[i] = source[i];
+    i++;
+  }
+  return out.join("");
+}
+
+/**
+ * Single O(N) stack pass precomputing matching ')' for every '(' and '}' for every '{'
+ * on sanitized code, making all structural block lookups O(1) and immune to O(N * W) DoS.
+ */
+function buildBalancedPairTable(sanitized) {
+  const pairIndex = new Int32Array(sanitized.length).fill(-1);
+  const parenStack = [];
+  const braceStack = [];
+  for (let i = 0; i < sanitized.length; i++) {
+    const code = sanitized.charCodeAt(i);
+    if (code === 40) {
+      parenStack.push(i);
+    } else if (code === 41) {
+      if (parenStack.length > 0) {
+        pairIndex[parenStack.pop()] = i;
+      }
+    } else if (code === 123) {
+      braceStack.push(i);
+    } else if (code === 125) {
+      if (braceStack.length > 0) {
+        pairIndex[braceStack.pop()] = i;
+      }
+    }
+  }
+  return pairIndex;
+}
+
+function extractIndexedSlice(sanitized, openIndex, pairIndex, maxLen) {
+  const closeIndex = pairIndex[openIndex];
+  if (closeIndex === -1 || closeIndex - openIndex > maxLen) return null;
+  return {
+    text: sanitized.slice(openIndex + 1, closeIndex),
+    endIndex: closeIndex,
+  };
+}
+
 const INVARIANT_RULES = [
   {
     id: "TX_ORIGIN_USAGE",
     severity: "HIGH",
     title: "Vulnerable Authorization via tx.origin",
-    pattern: /tx\.origin/g,
+    pattern: /\btx\.origin\b/g,
     description: "tx.origin was detected in authorization logic. Use msg.sender instead to prevent phishing attacks.",
     remediation: "Replace tx.origin with msg.sender.",
   },
@@ -19,23 +125,17 @@ const INVARIANT_RULES = [
     id: "UNCHECKED_ERC20_RETURN",
     severity: "MEDIUM",
     title: "Unchecked ERC-20 Transfer Return Value",
-    pattern: /(?<!SafeERC20\.)(?<!IERC20\.)(?<!\b(?:bool\s+[a-zA-Z0-9_]+\s*=\s*))(?:\.[a-zA-Z0-9_]+\s*\.\s*(?:transfer|transferFrom)\s*\([^;)]+\);)/g,
+    // Requires >=2 comma-separated arguments so 1-arg native ETH `payable(to).transfer(wei);` never false-positives
+    pattern:
+      /^[ \t]{0,64}(?!(?:return|require|assert|if)\b)(?![^\n;=]{1,96}=[^=])(?:IERC20[ \t]{0,4}\([^;\n()]{1,64}\)|[a-zA-Z_$][a-zA-Z0-9_$.]{0,64})[ \t]{0,4}\.[ \t]{0,4}(?:transfer|transferFrom)[ \t]{0,4}\([^;\n,]{1,80},[^;\n]{1,120}\)[ \t]{0,4};/gm,
     description: "ERC-20 transfer/transferFrom call without checking return value or using SafeERC20.",
     remediation: "Use OpenZeppelin's SafeERC20 (safeTransfer/safeTransferFrom) to handle non-standard tokens.",
-  },
-  {
-    id: "DELEGATECALL_IN_LOOP",
-    severity: "CRITICAL",
-    title: "Delegatecall Inside Loop",
-    pattern: /(?:for|while)\s*\([^)]*\)\s*\{[^}]*\.delegatecall\s*\(/gs,
-    description: "Executing delegatecall inside a loop can lead to catastrophic state corruption or reentrancy.",
-    remediation: "Avoid delegatecall in loops or strictly validate storage slot modifications.",
   },
   {
     id: "UNPROTECTED_SELFDESTRUCT",
     severity: "CRITICAL",
     title: "Deprecated / Dangerous selfdestruct Usage",
-    pattern: /\b(?:selfdestruct|suicide)\s*\(/g,
+    pattern: /\b(?:selfdestruct|suicide)[ \t]{0,8}\(/g,
     description: "selfdestruct is deprecated (EIP-6049 / EIP-6780) and can permanently freeze contract funds if unprotected.",
     remediation: "Remove selfdestruct or restrict to multisig governance.",
   },
@@ -43,7 +143,7 @@ const INVARIANT_RULES = [
     id: "FLOATING_PRAGMA",
     severity: "LOW",
     title: "Floating Compiler Pragma",
-    pattern: /pragma\s+solidity\s+\^/g,
+    pattern: /\bpragma[ \t]{1,8}solidity[ \t]{1,8}\^/g,
     description: "Contracts should be deployed with the exact same compiler version they were tested against.",
     remediation: "Lock pragma to an exact version (e.g. pragma solidity 0.8.24;).",
   },
@@ -51,23 +151,15 @@ const INVARIANT_RULES = [
     id: "DIVISION_BEFORE_MULTIPLICATION",
     severity: "MEDIUM",
     title: "Potential Precision Loss (Division Before Multiplication)",
-    pattern: /\/\s*[a-zA-Z0-9_().]+\s*\*\s*[a-zA-Z0-9_().]+/g,
+    pattern: /\/[ \t]{0,8}[a-zA-Z0-9_().]{1,64}[ \t]{0,8}\*[ \t]{0,8}[a-zA-Z0-9_().]{1,64}/g,
     description: "Integer division before multiplication discards the remainder, compounding rounding errors.",
     remediation: "Perform all multiplications before divisions where possible.",
-  },
-  {
-    id: "MISSING_ZERO_ADDRESS_CHECK",
-    severity: "LOW",
-    title: "Potential Missing Zero Address Validation",
-    pattern: /function\s+(?:set[A-Z][a-zA-Z0-9_]*|init[A-Z][a-zA-Z0-9_]*)\s*\([^)]*address\s+([a-zA-Z0-9_]+)[^)]*\)[^{]*\{(?![^}]*require\s*\(\s*\1\s*!=\s*address\s*\(\s*0\s*\))/gs,
-    description: "Address setter function does not appear to check for address(0), risking black-holing governance or fees.",
-    remediation: "Add require(newAddress != address(0), 'Zero address prohibited');",
   },
   {
     id: "INLINE_ASSEMBLY_USAGE",
     severity: "LOW",
     title: "Inline Assembly (assembly { ... })",
-    pattern: /\bassembly\s*\{/g,
+    pattern: /\bassembly[ \t\r\n]{0,16}(?:\([ \t"a-zA-Z0-9_-]{0,32}\)[ \t\r\n]{0,16})?\{/g,
     description: "Inline assembly bypasses Solidity memory safety and type checking.",
     remediation: "Verify assembly memory safety annotations and ensure proper memory pointer management.",
   },
@@ -75,72 +167,166 @@ const INVARIANT_RULES = [
     id: "HARDCODED_18_DECIMALS_MULTI_ASSET",
     severity: "HIGH",
     title: "Hardcoded 18-Decimal Scaling on Multi-Asset Token Math",
-    pattern: /\b(?:usdc|usdt|cbbtc|wbtc)\w{0,64}[^;\n]{0,120}(?:1e18|10\s{0,8}\*\*\s{0,8}18|1000000000000000000)\b|(?:1e18|10\s{0,8}\*\*\s{0,8}18|1000000000000000000)[^;\n]{0,120}\b(?:usdc|usdt|cbbtc|wbtc)\w{0,64}/gi,
-    description: "Hardcoded 18-decimal constant combined with non-18-decimal assets (USDC=6, cbBTC/WBTC=8) can cause 10^10x-10^12x accounting mis-crediting.",
-    remediation: "Normalize amounts using the token's canonical decimals (6 for USDC, 8 for cbBTC) rather than assuming 1e18.",
+    pattern:
+      /\b(?:usdc|usdt|cbbtc|wbtc)\w{0,64}[^;\n]{0,120}(?:1e18|10[ \t]{0,8}\*\*[ \t]{0,8}18|1000000000000000000)\b|(?:1e18|10[ \t]{0,8}\*\*[ \t]{0,8}18|1000000000000000000)[^;\n]{0,120}\b(?:usdc|usdt|cbbtc|wbtc)\w{0,64}/gi,
+    description:
+      "Hardcoded 18-decimal constant combined with non-18-decimal assets (USDC=6, cbBTC/WBTC=8) can cause 10^10x-10^12x accounting mis-crediting.",
+    remediation:
+      "Normalize amounts using the token's canonical decimals (6 for USDC, 8 for cbBTC) rather than assuming 1e18.",
   },
 ];
 
-const FUNCTION_HEADER_RE = /\bfunction\s{1,8}([a-zA-Z_][a-zA-Z0-9_]{0,63})\s{0,8}\(/g;
-const DEPOSIT_FUNCTION_RULES_COUNT = 3;
+const LOOP_HEADER_RE = /\b(?:for|while)[ \t]{0,8}\(/g;
+const FUNCTION_HEADER_RE = /\bfunction[ \t]{1,8}([a-zA-Z_][a-zA-Z0-9_]{0,63})[ \t]{0,8}\(/g;
+// 7 regex rules + 2 balanced structural rules (DELEGATECALL_IN_LOOP, MISSING_ZERO_ADDRESS_CHECK) + 3 deposit rules = 12
+const STRUCTURAL_AND_DEPOSIT_RULES_COUNT = 5;
 
-function extractBalancedSlice(source, openIndex, openChar, closeChar, maxLen) {
-  let depth = 0;
-  const endLimit = Math.min(source.length, openIndex + maxLen);
-  for (let i = openIndex; i < endLimit; i++) {
-    const ch = source[i];
-    if (ch === openChar) depth++;
-    else if (ch === closeChar) {
-      depth--;
-      if (depth === 0) return { text: source.slice(openIndex + 1, i), endIndex: i };
-    }
+function buildNewlineOffsets(source) {
+  const offsets = [0];
+  for (let i = 0; i < source.length; i++) {
+    if (source.charCodeAt(i) === 10) offsets.push(i + 1);
   }
-  return null;
+  return offsets;
+}
+
+function lineNumberAt(offsets, index) {
+  let lo = 0;
+  let hi = offsets.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid] <= index) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return Math.max(1, hi + 1);
 }
 
 /**
- * Linear-time function-level analyzer for deposit-processing invariants
- * (zero backtracking / ReDoS-immune even on 200 KB+ adversarial inputs).
+ * O(N) balanced scanner for delegatecall inside braced or single-statement braceless for/while loops.
  */
-function scanDepositFunctions(sourceCode, lines) {
+function scanLoopsForDelegatecall(sanitized, rawLines, lineOffsets, pairIndex) {
   const issues = [];
-  for (const match of sourceCode.matchAll(FUNCTION_HEADER_RE)) {
+  for (const match of sanitized.matchAll(LOOP_HEADER_RE)) {
+    const openParenIdx = match.index + match[0].length - 1;
+    const condSlice = extractIndexedSlice(sanitized, openParenIdx, pairIndex, 512);
+    if (!condSlice) continue;
+
+    const afterCond = condSlice.endIndex + 1;
+    const headWindow = sanitized.slice(afterCond, afterCond + 513);
+    const relBrace = headWindow.indexOf("{");
+    const relSemi = headWindow.indexOf(";");
+
+    let loopBodyText = null;
+    if (relBrace !== -1 && relBrace <= 64 && (relSemi === -1 || relBrace < relSemi)) {
+      const bodySlice = extractIndexedSlice(sanitized, afterCond + relBrace, pairIndex, 16_384);
+      if (bodySlice) loopBodyText = bodySlice.text;
+    } else if (relSemi !== -1 && relSemi <= 512) {
+      // Braceless single-statement loop: `for (...) target.delegatecall(data);`
+      loopBodyText = headWindow.slice(0, relSemi);
+    }
+
+    if (loopBodyText && /\.delegatecall[ \t]{0,8}\(/.test(loopBodyText)) {
+      const lineNumber = lineNumberAt(lineOffsets, match.index);
+      const snippet = rawLines[lineNumber - 1] ? rawLines[lineNumber - 1].trim() : "";
+      issues.push({
+        rule_id: "DELEGATECALL_IN_LOOP",
+        severity: "CRITICAL",
+        title: "Delegatecall Inside Loop",
+        line: lineNumber,
+        snippet,
+        description: "Executing delegatecall inside a loop can lead to catastrophic state corruption or reentrancy.",
+        remediation: "Avoid delegatecall in loops or strictly validate storage slot modifications.",
+      });
+    }
+  }
+  return issues;
+}
+
+/**
+ * O(N) function-level analyzer checking ALL typed parameters via matchAll and rejecting
+ * semicolon-terminated interface signatures.
+ */
+function scanFunctions(sanitized, rawLines, lineOffsets, pairIndex) {
+  const issues = [];
+  for (const match of sanitized.matchAll(FUNCTION_HEADER_RE)) {
     const fnName = match[1];
     const fnNameLower = fnName.toLowerCase();
-    if (!fnNameLower.includes("deposit")) continue;
+    const isSetterOrInit = /^(?:set|init)[A-Z]/.test(fnName);
+    const isDepositFn = fnNameLower.includes("deposit");
+    if (!isSetterOrInit && !isDepositFn) continue;
 
     const openParenIdx = match.index + match[0].length - 1;
-    const paramsSlice = extractBalancedSlice(sourceCode, openParenIdx, "(", ")", 1024);
+    const paramsSlice = extractIndexedSlice(sanitized, openParenIdx, pairIndex, 1024);
     if (!paramsSlice) continue;
 
-    const braceStart = sourceCode.indexOf("{", paramsSlice.endIndex + 1);
-    if (braceStart === -1 || braceStart - paramsSlice.endIndex > 256) continue;
-    const bodySlice = extractBalancedSlice(sourceCode, braceStart, "{", "}", 8192);
+    const afterParams = paramsSlice.endIndex + 1;
+    const headerTail = sanitized.slice(afterParams, afterParams + 257);
+    const relBrace = headerTail.indexOf("{");
+    if (relBrace === -1) continue;
+    // Reject interface/abstract function declarations ending in `;` before `{`
+    const relSemi = headerTail.indexOf(";");
+    if (relSemi !== -1 && relSemi < relBrace) continue;
+    const braceStart = afterParams + relBrace;
+
+    const bodySlice = extractIndexedSlice(sanitized, braceStart, pairIndex, 16_384);
     if (!bodySlice) continue;
 
-    const lineNumber = sourceCode.slice(0, match.index).split("\n").length;
-    const snippet = lines[lineNumber - 1] ? lines[lineNumber - 1].trim() : "";
+    const lineNumber = lineNumberAt(lineOffsets, match.index);
+    const snippet = rawLines[lineNumber - 1] ? rawLines[lineNumber - 1].trim() : "";
     const params = paramsSlice.text;
     const body = bodySlice.text;
 
+    if (isSetterOrInit) {
+      const addrParams = params.matchAll(/\baddress[ \t]{1,8}(?:payable[ \t]{1,8})?([a-zA-Z_][a-zA-Z0-9_]{0,63})\b/g);
+      for (const addrMatch of addrParams) {
+        const addrParam = addrMatch[1];
+        const zeroCheckPattern = new RegExp(
+          `(?:\\b${addrParam}[ \\t]{0,8}(?:!=|==)[ \\t]{0,8}address[ \\t]{0,8}\\([ \\t]{0,8}0[ \\t]{0,8}\\)|address[ \\t]{0,8}\\([ \\t]{0,8}0[ \\t]{0,8}\\)[ \\t]{0,8}(?:!=|==)[ \\t]{0,8}\\b${addrParam}\\b)`
+        );
+        if (!zeroCheckPattern.test(body)) {
+          issues.push({
+            rule_id: "MISSING_ZERO_ADDRESS_CHECK",
+            severity: "LOW",
+            title: "Potential Missing Zero Address Validation",
+            line: lineNumber,
+            snippet,
+            description:
+              "Address setter function does not appear to check for address(0), risking black-holing governance or fees.",
+            remediation: "Add require(newAddress != address(0), 'Zero address prohibited');",
+          });
+          break;
+        }
+      }
+    }
+
+    if (!isDepositFn) continue;
+
     // Rule A: transferFrom/safeTransferFrom in deposit handler without balanceOf(address(this)) delta check
-    if (/\b(?:safeTransferFrom|transferFrom)\s{0,8}\(/.test(body) && !/balanceOf\s{0,8}\(\s{0,8}address\s{0,8}\(\s{0,8}this\s{0,8}\)\s{0,8}\)/.test(body)) {
+    if (
+      /\b(?:safeTransferFrom|transferFrom)[ \t]{0,8}\(/.test(body) &&
+      !/balanceOf[ \t]{0,8}\([ \t]{0,8}address[ \t]{0,8}\([ \t]{0,8}this[ \t]{0,8}\)[ \t]{0,8}\)/.test(body)
+    ) {
       issues.push({
         rule_id: "DEPOSIT_UNVERIFIED_BALANCE_DELTA",
         severity: "HIGH",
         title: "Deposit Crediting Without Actual Balance Delta Check",
         line: lineNumber,
         snippet,
-        description: "Deposit handler pulls ERC-20 tokens via transferFrom without measuring the actual balanceOf(address(this)) delta, risking phantom or fee-on-transfer ledger over-crediting.",
-        remediation: "Record uint256 before = token.balanceOf(address(this)) before transferFrom and credit (token.balanceOf(address(this)) - before).",
+        description:
+          "Deposit handler pulls ERC-20 tokens via transferFrom without measuring the actual balanceOf(address(this)) delta, risking phantom or fee-on-transfer ledger over-crediting.",
+        remediation:
+          "Record uint256 before = token.balanceOf(address(this)) before transferFrom and credit (token.balanceOf(address(this)) - before).",
       });
     }
 
-    // Rule B: arbitrary token address parameter without allowlist/registry validation
-    const tokenParamMatch = params.match(/\b(?:address|IERC20)\s{1,8}([a-zA-Z_][a-zA-Z0-9_]{0,63})/);
-    if (tokenParamMatch && tokenParamMatch[1].toLowerCase().includes("token")) {
+    // Rule B: arbitrary token address parameter (any param position) without allowlist/registry validation
+    const tokenParamMatches = params.matchAll(/\b(?:address|IERC20)[ \t]{1,8}([a-zA-Z_][a-zA-Z0-9_]{0,63})\b/g);
+    for (const tokenParamMatch of tokenParamMatches) {
       const paramName = tokenParamMatch[1];
-      const allowlistPattern = new RegExp(`(?:allowedTokens|supportedTokens|isAllowedToken|whitelist|allowlist|tokenRegistry)\\s{0,8}\\[\\s{0,8}${paramName}\\s{0,8}\\]`, "i");
+      if (!paramName.toLowerCase().includes("token")) continue;
+      const allowlistPattern = new RegExp(
+        `(?:allowedTokens|supportedTokens|isAllowedToken|whitelist|allowlist|tokenRegistry)[ \\t]{0,8}\\[[ \\t]{0,8}${paramName}[ \\t]{0,8}\\]`,
+        "i"
+      );
       if (!allowlistPattern.test(body)) {
         issues.push({
           rule_id: "ARBITRARY_TOKEN_DEPOSIT_UNALLOWLISTED",
@@ -148,18 +334,24 @@ function scanDepositFunctions(sourceCode, lines) {
           title: "Unvalidated Token Address in Deposit Handler",
           line: lineNumber,
           snippet,
-          description: "Deposit function accepts an arbitrary token parameter without checking an explicit allowlist/registry, enabling spoofed fake-USDC or fake-cbBTC deposit crediting.",
-          remediation: "Strictly require(allowedTokens[token], 'Unsupported token') against canonical token contract addresses before crediting balances.",
+          description:
+            "Deposit function accepts an arbitrary token parameter without checking an explicit allowlist/registry, enabling spoofed fake-USDC or fake-cbBTC deposit crediting.",
+          remediation:
+            "Strictly require(allowedTokens[token], 'Unsupported token') against canonical token contract addresses before crediting balances.",
         });
+        break;
       }
     }
 
-    // Rule C: credit/finalize/process deposit function accepting txHash/depositId/nonce without consumed-ID mapping check
+    // Rule C: credit/finalize/process deposit function accepting txHash/depositId/nonce (any param position) without consumed-ID mapping check
     if (/^(?:credit|finalize|process)/i.test(fnName)) {
-      const idParamMatch = params.match(/\b(?:bytes32|uint256|string(?:\s{1,8}(?:memory|calldata))?)\s{1,8}([a-zA-Z_][a-zA-Z0-9_]{0,63})/);
-      if (idParamMatch && /(?:txhash|depositid|nonce|id)/i.test(idParamMatch[1])) {
+      const idParamMatches = params.matchAll(
+        /\b(?:bytes32|uint256|string(?:[ \t]{1,8}(?:memory|calldata))?)[ \t]{1,8}([a-zA-Z_][a-zA-Z0-9_]{0,63})\b/g
+      );
+      for (const idParamMatch of idParamMatches) {
         const idName = idParamMatch[1];
-        const consumedPattern = new RegExp(`\\[\\s{0,8}${idName}\\s{0,8}\\]`);
+        if (!/(?:txhash|depositid|nonce|id)/i.test(idName)) continue;
+        const consumedPattern = new RegExp(`\\[[ \\t]{0,8}${idName}[ \\t]{0,8}\\]`);
         if (!consumedPattern.test(body)) {
           issues.push({
             rule_id: "DEPOSIT_CREDIT_MISSING_REPLAY_GUARD",
@@ -167,9 +359,12 @@ function scanDepositFunctions(sourceCode, lines) {
             title: "Deposit Credit / Finalization Missing Consumed-ID Replay Guard",
             line: lineNumber,
             snippet,
-            description: "Deposit crediting function accepts a txHash/depositId/nonce without checking or marking it consumed in storage, risking repeated crediting of the same deposit.",
-            remediation: "Check require(!processedDeposits[depositId], 'Already credited') and set processedDeposits[depositId] = true before mutating balances.",
+            description:
+              "Deposit crediting function accepts a txHash/depositId/nonce without checking or marking it consumed in storage, risking repeated crediting of the same deposit.",
+            remediation:
+              "Check require(!processedDeposits[depositId], 'Already credited') and set processedDeposits[depositId] = true before mutating balances.",
           });
+          break;
         }
       }
     }
@@ -182,16 +377,19 @@ export function scanSolidityCode(sourceCode, options = {}) {
     throw new Error("Missing or empty Solidity source code string.");
   }
 
-  const lines = sourceCode.split("\n");
+  const rawLines = sourceCode.split("\n");
+  const sanitized = sanitizeSolidityPreserveLines(sourceCode);
+  const lineOffsets = buildNewlineOffsets(sanitized);
+  const pairIndex = buildBalancedPairTable(sanitized);
   const issues = [];
-  const checksRun = INVARIANT_RULES.length + DEPOSIT_FUNCTION_RULES_COUNT;
+  const checksRun = INVARIANT_RULES.length + STRUCTURAL_AND_DEPOSIT_RULES_COUNT;
 
   for (const rule of INVARIANT_RULES) {
-    const matches = sourceCode.matchAll(rule.pattern);
+    const matches = sanitized.matchAll(rule.pattern);
     for (const match of matches) {
       const matchIndex = match.index || 0;
-      const lineNumber = sourceCode.slice(0, matchIndex).split("\n").length;
-      const snippet = lines[lineNumber - 1] ? lines[lineNumber - 1].trim() : "";
+      const lineNumber = lineNumberAt(lineOffsets, matchIndex);
+      const snippet = rawLines[lineNumber - 1] ? rawLines[lineNumber - 1].trim() : "";
 
       issues.push({
         rule_id: rule.id,
@@ -205,7 +403,8 @@ export function scanSolidityCode(sourceCode, options = {}) {
     }
   }
 
-  issues.push(...scanDepositFunctions(sourceCode, lines));
+  issues.push(...scanLoopsForDelegatecall(sanitized, rawLines, lineOffsets, pairIndex));
+  issues.push(...scanFunctions(sanitized, rawLines, lineOffsets, pairIndex));
 
   // Calculate security score
   let score = 100;
@@ -219,9 +418,9 @@ export function scanSolidityCode(sourceCode, options = {}) {
 
   // Determine overall posture
   let posture = "PASSED";
-  if (score < 50 || issues.some(i => i.severity === "CRITICAL")) {
+  if (score < 50 || issues.some((i) => i.severity === "CRITICAL")) {
     posture = "FAIL_HIGH_RISK";
-  } else if (score < 80 || issues.some(i => i.severity === "HIGH")) {
+  } else if (score < 80 || issues.some((i) => i.severity === "HIGH")) {
     posture = "NEEDS_REVIEW";
   }
 
@@ -232,7 +431,7 @@ export function scanSolidityCode(sourceCode, options = {}) {
     schema_version: SOLIDITY_SCAN_RECEIPT_SCHEMA,
     timestamp: scanTimestamp,
     source_sha256: contentSha256,
-    total_lines: lines.length,
+    total_lines: rawLines.length,
     rules_evaluated: checksRun,
     issues_found: issues.length,
     security_score: score,

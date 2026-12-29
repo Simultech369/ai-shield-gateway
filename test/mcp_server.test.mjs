@@ -47,6 +47,8 @@ async function runTests() {
     const listed = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     assert.equal(listed.result.tools.length, MCP_TOOLS.length);
     assert.equal(listed.result.tools.length, 7);
+    assert.equal(listed.result.tools[0].annotations.readOnlyHint, true);
+    assert.equal(listed.result.tools[0].annotations.openWorldHint, false);
 
     const resources = await server.handleMessage({ jsonrpc: "2.0", id: 3, method: "resources/list" });
     assert.deepEqual(resources.result, { resources: [] });
@@ -187,7 +189,7 @@ async function runTests() {
     assert.equal(tfRes.result.isError, false);
     assert.equal(tfData.verdict, "HALT_CRITICAL_BREACH");
 
-    // 2e. Citation verifier (strictly allowFilesystem: false)
+    // 2e. Citation verifier (strictly allowFilesystem: false + malformed null citation safety)
     const citRes = await server.handleMessage({
       jsonrpc: "2.0",
       id: 15,
@@ -196,7 +198,7 @@ async function runTests() {
         name: "shield_verify_citations",
         arguments: {
           claim_id: "mcp_cit_01",
-          citations: [{ file_path: "package.json", quote: "ai-shield-api", lines: [1, 5] }],
+          citations: [{ file_path: "package.json", quote: "ai-shield-api", lines: [1, 5] }, null],
           context_packets: {},
         },
       },
@@ -204,6 +206,44 @@ async function runTests() {
     const citData = JSON.parse(citRes.result.content[0].text);
     assert.equal(citRes.result.isError, false);
     assert.equal(citData.result.missing_files, 1, "MCP citation verifier must never read host filesystem");
+    assert.equal(citData.result.phantom_citations, 1, "Malformed null citation entry must fail closed without throwing");
+
+    // O(N) large-document LINE_DRIFT performance & >100 citations cap
+    const bigDocLines = Array.from({ length: 20_000 }, (_, i) => `Line ${i + 1}: routine ledger entry`);
+    const bigQuote = bigDocLines.slice(15_000, 17_000).join("\n");
+    const tCit0 = performance.now();
+    const driftRes = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 151,
+      method: "tools/call",
+      params: {
+        name: "shield_verify_citations",
+        arguments: {
+          claim_id: "mcp_drift_perf",
+          citations: [{ file_path: "ledger.txt", quote: bigQuote, lines: [1, 10] }],
+          context_packets: { "ledger.txt": bigDocLines.join("\n") },
+        },
+      },
+    });
+    const citElapsed = performance.now() - tCit0;
+    const driftData = JSON.parse(driftRes.result.content[0].text);
+    assert.equal(driftData.result.line_drifts, 1);
+    assert.deepEqual(driftData.result.citations[0].actual_lines, [15001, 17000]);
+    assert.ok(citElapsed < 250, `Expected O(N) LINE_DRIFT <250ms, took ${citElapsed.toFixed(1)}ms`);
+
+    const tooManyCits = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 152,
+      method: "tools/call",
+      params: {
+        name: "shield_verify_citations",
+        arguments: {
+          citations: Array.from({ length: 101 }, () => ({ file_path: "a", quote: "b" })),
+          context_packets: {},
+        },
+      },
+    });
+    assert.equal(tooManyCits.result.isError, true);
 
     // 2f. CouncilEngine offline static review
     const revRes = await server.handleMessage({
@@ -258,6 +298,7 @@ async function runTests() {
   {
     assert.throws(() => validateRemoteBaseUrl("http://evil.example.com"), /must use https/);
     assert.throws(() => validateRemoteBaseUrl("https://user:pass@evil.example.com"), /credentials/);
+    assert.throws(() => createAiShieldMcpServer({ remoteApiKey: "bad\r\nHeader: 1" }), /CR\/LF/);
     assert.equal(validateRemoteBaseUrl("https://ai-shield-gateway-7zlt.onrender.com/"), "https://ai-shield-gateway-7zlt.onrender.com");
 
     let capturedRedirect = null;
@@ -303,7 +344,28 @@ async function runTests() {
     assert.equal(body.x402_policy_check.allowed_by_default_policy, true);
     assert.equal(body.x402_policy_check.estimated_usd, 0.05);
     assert.ok(body.x402_policy_check.receipt_sha256);
-    console.log("✔ Remote mode HTTPS lock, redirect:'error', and dizzy-control-plane 402 decoding passed");
+
+    // Remote mode tools/list sets openWorldHint: true, and oversized remote arguments fail locally before network egress
+    const remoteList = await remoteServer.handleMessage({ jsonrpc: "2.0", id: 31, method: "tools/list" });
+    assert.equal(remoteList.result.tools[0].annotations.openWorldHint, true);
+
+    let fetchCalls = 0;
+    const preflightServer = createAiShieldMcpServer({
+      remoteBaseUrl: "https://ai-shield-gateway-7zlt.onrender.com",
+      fetchImpl: async () => {
+        fetchCalls++;
+        return new Response("{}", { status: 200 });
+      },
+    });
+    const oversizedRemote = await preflightServer.handleMessage({
+      jsonrpc: "2.0",
+      id: 32,
+      method: "tools/call",
+      params: { name: "shield_mask_pii", arguments: { text: "x".repeat(200_005) } },
+    });
+    assert.equal(oversizedRemote.result.isError, true);
+    assert.equal(fetchCalls, 0, "Invalid/oversized remote tool call must fail locally with zero network egress");
+    console.log("✔ Remote mode HTTPS lock, redirect:'error', local preflight guard, and dizzy-control-plane 402 decoding passed");
   }
 
   // 5. Dual-framing byte-accurate transport (UTF-8 multi-byte Content-Length + NDJSON + 1 MiB DoS cap)
@@ -405,7 +467,67 @@ async function runTests() {
     assert.equal(r1.result.protocolVersion, "2025-03-26");
     assert.equal(r2.id, 2);
     assert.equal(r2.result.tools.length, 7);
-    console.log("✔ Real child-process bin/ai-shield-mcp.mjs NDJSON E2E passed with pure stdout");
+
+    // CLI --version and --help exit immediately with code 0 without waiting on stdin
+    for (const flag of ["--version", "--help"]) {
+      const cliOut = await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [BIN_PATH, flag], { stdio: ["ignore", "pipe", "pipe"] });
+        let out = "";
+        child.stdout.on("data", (d) => (out += d.toString("utf8")));
+        child.on("error", reject);
+        child.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`${flag} exited ${code}`))));
+      });
+      assert.ok(cliOut.includes("ai-shield"), `${flag} output must describe ai-shield`);
+    }
+
+    // Backpressure drain test (tiny highWaterMark=32 stream paused until 15ms after write starts)
+    const bpServer = createAiShieldMcpServer();
+    const bpIn = new PassThrough();
+    const bpOut = new PassThrough({ highWaterMark: 32 });
+    const bpChunks = [];
+    const bpTransport = attachStdioTransport(bpServer, { input: bpIn, output: bpOut });
+    bpIn.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 77,
+        method: "tools/call",
+        params: { name: "shield_mask_pii", arguments: { text: "Contact alice@example.com " + "pad ".repeat(200) } },
+      }) + "\n"
+    );
+    setTimeout(() => {
+      bpOut.on("data", (c) => bpChunks.push(Buffer.from(c)));
+    }, 15);
+    await bpTransport.flush();
+    bpTransport.detach();
+    const bpParsed = JSON.parse(Buffer.concat(bpChunks).toString("utf8").trim());
+    assert.equal(bpParsed.id, 77);
+
+    // Dribbled 64-byte chunks (3,000 chunks = 192 KB) coalesce in O(N) without quadratic Buffer.concat stall
+    const dribServer = createAiShieldMcpServer();
+    const dribIn = new PassThrough();
+    const dribOut = new PassThrough();
+    const dribOutChunks = [];
+    dribOut.on("data", (c) => dribOutChunks.push(Buffer.from(c)));
+    const dribTransport = attachStdioTransport(dribServer, { input: dribIn, output: dribOut });
+    const bigPingPayload =
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 88,
+        method: "tools/call",
+        params: { name: "shield_mask_pii", arguments: { text: "alice@acme.org " + "x".repeat(180_000) } },
+      }) + "\n";
+    const bigPingBuf = Buffer.from(bigPingPayload, "utf8");
+    const tDrib0 = performance.now();
+    for (let off = 0; off < bigPingBuf.length; off += 64) {
+      dribIn.write(bigPingBuf.subarray(off, Math.min(bigPingBuf.length, off + 64)));
+    }
+    await dribTransport.flush();
+    dribTransport.detach();
+    const dribElapsed = performance.now() - tDrib0;
+    const dribReply = JSON.parse(Buffer.concat(dribOutChunks).toString("utf8").trim());
+    assert.equal(dribReply.id, 88);
+    assert.ok(dribElapsed < 250, `Expected O(N) dribbled chunk coalescing <250ms, took ${dribElapsed.toFixed(1)}ms`);
+    console.log("✔ Real child-process NDJSON E2E, --help/--version CLI flags, and stream backpressure drain passed");
   }
 
   console.log("ALL AI SHIELD MCP SERVER TESTS PASSED CLEANLY!");

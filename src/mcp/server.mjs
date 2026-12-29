@@ -20,7 +20,7 @@
  */
 
 import crypto from "node:crypto";
-import { PiiSafeInferenceProxy } from "../engine/pii_safe_inference_proxy.mjs";
+import { PiiSafeInferenceProxy, unmaskSurrogateTokens } from "../engine/pii_safe_inference_proxy.mjs";
 import { encryptSessionMap, decryptSessionMap, isPlaceholderSecret } from "../engine/session_crypto.mjs";
 import { scanSolidityCode } from "../engine/solidity_scanner.mjs";
 import { verifyDepositReceipt } from "../engine/deposit_verifier.mjs";
@@ -33,6 +33,7 @@ export const MCP_SERVER_VERSION = "1.3.0";
 export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(["2025-03-26", "2024-11-05"]);
 export const MAX_FRAME_BYTES = 1_048_576; // 1 MiB inbound frame cap
 export const MAX_TOOL_TEXT_CHARS = 200_000;
+export const MAX_CITATIONS_COUNT = 100;
 export const MAX_REMOTE_RESPONSE_BYTES = 2_097_152; // 2 MiB outbound response cap
 export const DEFAULT_EXPECTED_PAYEE = "0x487f865212902e176ba60ec0573b87859e59b271";
 
@@ -46,11 +47,20 @@ const TOOL_TO_REMOTE_PATH = Object.freeze({
   shield_council_review: "/v1/chat/completions",
 });
 
+const LOCAL_READONLY_ANNOTATIONS = Object.freeze({
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+});
+
 export const MCP_TOOLS = Object.freeze([
   {
     name: "shield_mask_pii",
+    title: "Bijective PII & Secret Masker",
     description:
       "Bijectively mask PII & secrets (OpenAI/Anthropic/Groq/OpenRouter/GitHub keys, labelled EVM private keys + same-session repeats, ETH addresses, emails, local paths, private IPs) with AES-256-GCM recovery token and SHA-256 receipt.",
+    annotations: LOCAL_READONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -65,7 +75,9 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "shield_unmask_pii",
+    title: "Authenticated PII Surrogate Unmasker",
     description: "Re-hydrate original PII entities into a masked completion using its authenticated AES-256-GCM recovery_token.",
+    annotations: LOCAL_READONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       required: ["text", "recovery_token"],
@@ -77,8 +89,10 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "shield_scan_solidity",
+    title: "Solidity Security & Deposit-Invariant Scanner",
     description:
       "Linear-time Solidity smart-contract security & deposit-processing invariant scanner (tx.origin, reentrancy, unchecked transfers, multi-decimal USDC/cbBTC bugs) with SHA-256 receipt.",
+    annotations: LOCAL_READONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       required: ["code"],
@@ -95,8 +109,10 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "shield_verify_deposit",
+    title: "Deterministic EVM ERC-20 Deposit Verifier",
     description:
       "Fail-closed EVM ERC-20 deposit receipt verifier (Base & Ethereum canonical USDC 6-dec & cbBTC 8-dec contracts, reverted tx, ERC-721 4-topic spoof, reorg, confirmation depth, and idempotency replay guards).",
+    annotations: LOCAL_READONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       required: ["expected_recipient", "receipt"],
@@ -120,8 +136,10 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "shield_verify_treasury_flow",
+    title: "Layer 2 Treasury Rehearsal & Drain-Ratio Circuit Breaker",
     description:
       "Layer 2 stateful treasury rehearsal & 99%-drain velocity circuit breaker enforcing BigInt onchain-delta conservation, single/cumulative drain ratios, multi-day rehearsal detection, and rapid fan-out HITL holds.",
+    annotations: LOCAL_READONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       required: ["events"],
@@ -137,8 +155,10 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "shield_verify_citations",
+    title: "Cryptographic RAG Citation Grounding Verifier",
     description:
       "Cryptographic RAG citation grounding verifier checking verbatim quotes strictly against caller-supplied context_packets (zero filesystem access).",
+    annotations: LOCAL_READONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       required: ["citations", "context_packets"],
@@ -152,8 +172,10 @@ export const MCP_TOOLS = Object.freeze([
   },
   {
     name: "shield_council_review",
+    title: "CouncilEngine Offline CWE & Anti-Wrapper Reviewer",
     description:
       "CouncilEngine-aligned offline static CWE & anti-wrapper security review (CWE-95, CWE-78, CWE-502, CWE-89, hardcoded secrets, SSRF/unsafe patterns) with typed SHA-256 receipt.",
+    annotations: LOCAL_READONLY_ANNOTATIONS,
     inputSchema: {
       type: "object",
       required: ["code"],
@@ -164,10 +186,76 @@ export const MCP_TOOLS = Object.freeze([
   },
 ]);
 
+const REMOTE_MCP_TOOLS = Object.freeze(
+  MCP_TOOLS.map((tool) => ({
+    ...tool,
+    annotations: Object.freeze({ ...tool.annotations, openWorldHint: true }),
+  }))
+);
+
 const TOOL_NAMES = new Set(MCP_TOOLS.map((t) => t.name));
 
 function isPlainObject(value) {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+export function formatCliHelp(binName = "ai-shield-mcp") {
+  return [
+    `${binName} v${MCP_SERVER_VERSION} — Zero-MCP-SDK Security & Privacy MCP Server (stdio JSON-RPC 2.0)`,
+    "",
+    "Usage:",
+    `  npx -y @simultech369/ai-shield-mcp          Start stdio MCP server (100% offline local mode, $0)`,
+    `  ${binName} --help | -h                      Show this help message and exit`,
+    `  ${binName} --version | -v                   Print server version and exit`,
+    "",
+    "Tools (7 deterministic engines with SHA-256 evidence receipts):",
+    ...MCP_TOOLS.map((t) => `  - ${t.name.padEnd(28)} ${t.title}`),
+    "",
+    "Optional Environment Variables (Opt-In Remote HTTPS Gateway Mode):",
+    "  AI_SHIELD_REMOTE_URL          HTTPS base URL (e.g. https://ai-shield-gateway-7zlt.onrender.com)",
+    "  AI_SHIELD_API_KEY             Optional Bearer token for authenticated remote mode",
+    "  AI_SHIELD_RAPIDAPI_SECRET     Optional RapidAPI proxy secret header",
+    "  SESSION_SECRET                Optional >=16-char secret for persistent local PII recovery tokens",
+    "",
+    "Claude Desktop / Cursor / Windsurf / Cline / Antigravity config:",
+    JSON.stringify(
+      {
+        mcpServers: {
+          "ai-shield": {
+            command: "npx",
+            args: ["-y", "@simultech369/ai-shield-mcp"],
+          },
+        },
+      },
+      null,
+      2
+    ),
+    "",
+  ].join("\n");
+}
+
+/**
+ * Handles one-shot CLI flags (--help/-h, --version/-v). Returns an exit code (0 or 1)
+ * if a CLI flag handled execution and stdio transport should NOT start; returns null otherwise.
+ */
+export function handleCliFlags(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr } = {}) {
+  if (!Array.isArray(argv) || argv.length === 0) return null;
+  const cleaned = argv.map((a) => String(a || "").trim()).filter(Boolean);
+  if (cleaned.length === 0) return null;
+  if (cleaned.some((a) => a === "--help" || a === "-h" || a === "help")) {
+    stdout.write(formatCliHelp());
+    return 0;
+  }
+  if (cleaned.some((a) => a === "--version" || a === "-v" || a === "version")) {
+    stdout.write(`${MCP_SERVER_NAME} ${MCP_SERVER_VERSION}\n`);
+    return 0;
+  }
+  const unknown = cleaned.find((a) => a !== "--stdio");
+  if (unknown) {
+    stderr.write(`[ai-shield-mcp] Unknown argument '${unknown}'. Run with --help for usage.\n`);
+    return 1;
+  }
+  return null;
 }
 
 export function validateRemoteBaseUrl(rawUrl) {
@@ -221,6 +309,122 @@ function jsonRpcError(id, code, message, data = undefined) {
   return { jsonrpc: "2.0", id, error: err };
 }
 
+/**
+ * Shared local & remote pre-flight argument validator enforcing required fields and size caps
+ * before executing local engines or sending network payloads in remote mode.
+ */
+export function validateToolArguments(name, args) {
+  switch (name) {
+    case "shield_mask_pii": {
+      const { text, messages } = args;
+      if (text === undefined && messages === undefined) {
+        return "Missing required parameter: provide 'text' (string) or 'messages' (array).";
+      }
+      if (text !== undefined && messages !== undefined) {
+        return "Provide either 'text' or 'messages', not both.";
+      }
+      if (text !== undefined) {
+        if (typeof text !== "string") return "'text' must be a string.";
+        if (text.length > MAX_TOOL_TEXT_CHARS) {
+          return `'text' exceeds maximum length of ${MAX_TOOL_TEXT_CHARS} chars.`;
+        }
+      }
+      if (messages !== undefined) {
+        if (!Array.isArray(messages)) return "'messages' must be an array.";
+        let serialized;
+        try {
+          serialized = JSON.stringify(messages);
+        } catch {
+          return "'messages' must be JSON-serializable (no circular references).";
+        }
+        if (serialized.length > MAX_TOOL_TEXT_CHARS) {
+          return `'messages' serialized length exceeds ${MAX_TOOL_TEXT_CHARS} chars.`;
+        }
+      }
+      return null;
+    }
+
+    case "shield_unmask_pii": {
+      const { text, recovery_token } = args;
+      if (typeof text !== "string" || !text) {
+        return "Missing required 'text' string to unmask.";
+      }
+      if (text.length > MAX_TOOL_TEXT_CHARS) {
+        return `'text' exceeds maximum length of ${MAX_TOOL_TEXT_CHARS} chars.`;
+      }
+      if (typeof recovery_token !== "string" || !recovery_token) {
+        return "Missing required 'recovery_token' string.";
+      }
+      if (recovery_token.length > MAX_FRAME_BYTES) {
+        return "'recovery_token' exceeds maximum safe length.";
+      }
+      return null;
+    }
+
+    case "shield_scan_solidity": {
+      const { code } = args;
+      if (typeof code !== "string" || !code.trim()) {
+        return "Missing required 'code' string containing Solidity source.";
+      }
+      if (code.length > MAX_TOOL_TEXT_CHARS) {
+        return `'code' exceeds maximum length of ${MAX_TOOL_TEXT_CHARS} chars.`;
+      }
+      return null;
+    }
+
+    case "shield_verify_deposit": {
+      if (typeof args.expected_recipient !== "string" || !args.expected_recipient.trim() || !isPlainObject(args.receipt)) {
+        return "Missing required parameters: provide 'expected_recipient' string and 'receipt' object.";
+      }
+      return null;
+    }
+
+    case "shield_verify_treasury_flow": {
+      if (!Array.isArray(args.events)) {
+        return "Missing required 'events' array.";
+      }
+      return null;
+    }
+
+    case "shield_verify_citations": {
+      const { citations, context_packets, options: verifyOptions } = args;
+      if (!Array.isArray(citations) && !verifyOptions?.unverifiedExplanation && verifyOptions?.claimType !== "unverified_explanation") {
+        return "Missing required 'citations' array.";
+      }
+      if (Array.isArray(citations) && citations.length > MAX_CITATIONS_COUNT) {
+        return `'citations' length exceeds maximum of ${MAX_CITATIONS_COUNT} entries per call.`;
+      }
+      if (context_packets !== undefined && !isPlainObject(context_packets)) {
+        return "'context_packets' must be an object mapping document names to text.";
+      }
+      if (isPlainObject(context_packets)) {
+        let totalChars = 0;
+        for (const val of Object.values(context_packets)) {
+          if (typeof val === "string") totalChars += val.length;
+          if (totalChars > MAX_FRAME_BYTES) {
+            return `'context_packets' total text exceeds ${MAX_FRAME_BYTES} chars.`;
+          }
+        }
+      }
+      return null;
+    }
+
+    case "shield_council_review": {
+      const { code } = args;
+      if (typeof code !== "string" || !code.trim()) {
+        return "Missing required 'code' string to audit.";
+      }
+      if (code.length > MAX_TOOL_TEXT_CHARS) {
+        return `'code' exceeds maximum length of ${MAX_TOOL_TEXT_CHARS} chars.`;
+      }
+      return null;
+    }
+
+    default:
+      return `Unknown tool: '${name}'`;
+  }
+}
+
 async function readBoundedText(response, maxBytes) {
   if (!response.body || typeof response.body.getReader !== "function") {
     const text = await response.text();
@@ -263,37 +467,21 @@ export function createAiShieldMcpServer(options = {}) {
     : validateRemoteBaseUrl(process.env.AI_SHIELD_REMOTE_URL || "");
   const remoteApiKey = String(options.remoteApiKey ?? process.env.AI_SHIELD_API_KEY ?? "").trim();
   const remoteRapidApiSecret = String(options.remoteRapidApiSecret ?? process.env.AI_SHIELD_RAPIDAPI_SECRET ?? "").trim();
+  if (/[\r\n]/.test(remoteApiKey) || /[\r\n]/.test(remoteRapidApiSecret)) {
+    throw new Error("Remote API credentials must not contain CR/LF control characters.");
+  }
   const expectedPayee = String(options.expectedPayee ?? DEFAULT_EXPECTED_PAYEE).trim();
   const fetchImpl = options.fetchImpl || globalThis.fetch;
 
   async function executeLocalTool(name, args) {
+    const preflightError = validateToolArguments(name, args);
+    if (preflightError) {
+      return toolFailure(preflightError);
+    }
+
     switch (name) {
       case "shield_mask_pii": {
         const { text, messages } = args;
-        if (text === undefined && messages === undefined) {
-          return toolFailure("Missing required parameter: provide 'text' (string) or 'messages' (array).");
-        }
-        if (text !== undefined && messages !== undefined) {
-          return toolFailure("Provide either 'text' or 'messages', not both.");
-        }
-        if (text !== undefined) {
-          if (typeof text !== "string") return toolFailure("'text' must be a string.");
-          if (text.length > MAX_TOOL_TEXT_CHARS) {
-            return toolFailure(`'text' exceeds maximum length of ${MAX_TOOL_TEXT_CHARS} chars.`);
-          }
-        }
-        if (messages !== undefined) {
-          if (!Array.isArray(messages)) return toolFailure("'messages' must be an array.");
-          let serialized;
-          try {
-            serialized = JSON.stringify(messages);
-          } catch {
-            return toolFailure("'messages' must be JSON-serializable (no circular references).");
-          }
-          if (serialized.length > MAX_TOOL_TEXT_CHARS) {
-            return toolFailure(`'messages' serialized length exceeds ${MAX_TOOL_TEXT_CHARS} chars.`);
-          }
-        }
         const { maskedInput, session } = piiProxy.maskPrompt(text !== undefined ? text : messages);
         const recoveryToken = encryptSessionMap(session.tokenToOriginal, cryptoOpts);
         const receipt = piiProxy.generateReceipt({
@@ -314,70 +502,33 @@ export function createAiShieldMcpServer(options = {}) {
 
       case "shield_unmask_pii": {
         const { text, recovery_token } = args;
-        if (typeof text !== "string" || !text) {
-          return toolFailure("Missing required 'text' string to unmask.");
-        }
-        if (text.length > MAX_TOOL_TEXT_CHARS) {
-          return toolFailure(`'text' exceeds maximum length of ${MAX_TOOL_TEXT_CHARS} chars.`);
-        }
-        if (typeof recovery_token !== "string" || !recovery_token) {
-          return toolFailure("Missing required 'recovery_token' string.");
-        }
-        if (recovery_token.length > MAX_FRAME_BYTES) {
-          return toolFailure("'recovery_token' exceeds maximum safe length.");
-        }
         const tokenToOriginal = decryptSessionMap(recovery_token, cryptoOpts);
         if (!tokenToOriginal) {
           return toolFailure("Invalid, tampered, or unrecognized recovery_token.");
         }
-        let unmasked = text;
-        let restoredCount = 0;
-        for (const [token, original] of tokenToOriginal.entries()) {
-          if (unmasked.includes(token)) {
-            unmasked = unmasked.split(token).join(original);
-            restoredCount++;
-          }
-        }
+        const { unmaskedText, restoredCount } = unmaskSurrogateTokens(text, tokenToOriginal);
         return toolSuccess({
           success: true,
-          unmasked_text: unmasked,
+          unmasked_text: unmaskedText,
           entities_restored: restoredCount,
         });
       }
 
       case "shield_scan_solidity": {
         const { code, options: scanOptions } = args;
-        if (typeof code !== "string" || !code.trim()) {
-          return toolFailure("Missing required 'code' string containing Solidity source.");
-        }
-        if (code.length > MAX_TOOL_TEXT_CHARS) {
-          return toolFailure(`'code' exceeds maximum length of ${MAX_TOOL_TEXT_CHARS} chars.`);
-        }
         return toolSuccess(scanSolidityCode(code, isPlainObject(scanOptions) ? scanOptions : {}));
       }
 
       case "shield_verify_deposit": {
-        if (!args.expected_recipient || !isPlainObject(args.receipt)) {
-          return toolFailure("Missing required parameters: provide 'expected_recipient' and 'receipt' object.");
-        }
         return toolSuccess(verifyDepositReceipt(args));
       }
 
       case "shield_verify_treasury_flow": {
-        if (!Array.isArray(args.events)) {
-          return toolFailure("Missing required 'events' array.");
-        }
         return toolSuccess(evaluateTreasuryFlowGuard(args));
       }
 
       case "shield_verify_citations": {
         const { claim_id, citations, context_packets, options: verifyOptions } = args;
-        if (!Array.isArray(citations) && !verifyOptions?.unverifiedExplanation) {
-          return toolFailure("Missing required 'citations' array.");
-        }
-        if (context_packets !== undefined && !isPlainObject(context_packets)) {
-          return toolFailure("'context_packets' must be an object mapping document names to text.");
-        }
         // Strictly allowFilesystem: false so untrusted prompts can never probe local files
         const verifier = new CitationGroundingVerifier({ allowFilesystem: false });
         const result = verifier.verifyCitations(
@@ -390,14 +541,7 @@ export function createAiShieldMcpServer(options = {}) {
       }
 
       case "shield_council_review": {
-        const { code } = args;
-        if (typeof code !== "string" || !code.trim()) {
-          return toolFailure("Missing required 'code' string to audit.");
-        }
-        if (code.length > MAX_TOOL_TEXT_CHARS) {
-          return toolFailure(`'code' exceeds maximum length of ${MAX_TOOL_TEXT_CHARS} chars.`);
-        }
-        return toolSuccess(runCouncilCodeReview(code));
+        return toolSuccess(runCouncilCodeReview(args.code));
       }
 
       default:
@@ -408,21 +552,17 @@ export function createAiShieldMcpServer(options = {}) {
   async function executeRemoteTool(name, args) {
     const routePath = TOOL_TO_REMOTE_PATH[name];
     if (!routePath) return null;
+    const preflightError = validateToolArguments(name, args);
+    if (preflightError) {
+      return toolFailure(preflightError);
+    }
+
     const url = `${remoteBaseUrl}${routePath}`;
     const headers = { "Content-Type": "application/json" };
     if (remoteRapidApiSecret) {
       headers["X-RapidAPI-Proxy-Secret"] = remoteRapidApiSecret;
     } else if (remoteApiKey) {
       headers.Authorization = /^Bearer\s+/i.test(remoteApiKey) ? remoteApiKey : `Bearer ${remoteApiKey}`;
-    }
-
-    if (name === "shield_council_review") {
-      if (typeof args.code !== "string" || !args.code.trim()) {
-        return toolFailure("Missing required 'code' string to audit.");
-      }
-      if (args.code.length > MAX_TOOL_TEXT_CHARS) {
-        return toolFailure(`'code' exceeds maximum length of ${MAX_TOOL_TEXT_CHARS} chars.`);
-      }
     }
 
     const bodyPayload =
@@ -567,7 +707,7 @@ export function createAiShieldMcpServer(options = {}) {
     }
 
     if (method === "tools/list") {
-      return jsonRpcResult(id, { tools: MCP_TOOLS });
+      return jsonRpcResult(id, { tools: remoteBaseUrl ? REMOTE_MCP_TOOLS : MCP_TOOLS });
     }
 
     if (method === "resources/list") {
@@ -612,7 +752,7 @@ export function createAiShieldMcpServer(options = {}) {
 
 /**
  * Attaches byte-accurate dual-framing stdio transport (auto-detects both MCP NDJSON
- * and LSP Content-Length headers on raw Buffers, enforcing MAX_FRAME_BYTES).
+ * and LSP Content-Length headers on raw Buffers, enforcing MAX_FRAME_BYTES and stream backpressure).
  */
 export function attachStdioTransport(server, { input = process.stdin, output = process.stdout } = {}) {
   let buffer = Buffer.alloc(0);
@@ -622,39 +762,74 @@ export function attachStdioTransport(server, { input = process.stdin, output = p
   let framingCorrupted = false;
   let processingChain = Promise.resolve();
 
-  function writeFrame(responseObj, framing = replyFraming) {
+  function waitForDrain() {
+    if (output.destroyed || output.writableEnded || output.writableFinished) return Promise.resolve();
+    input.pause?.();
+    return new Promise((resolve) => {
+      const cleanup = () => {
+        output.off("drain", onDone);
+        output.off("finish", onDone);
+        output.off("close", onDone);
+        output.off("error", onDone);
+      };
+      const onDone = () => {
+        cleanup();
+        if (!framingCorrupted) input.resume?.();
+        resolve();
+      };
+      output.once("drain", onDone);
+      output.once("finish", onDone);
+      output.once("close", onDone);
+      output.once("error", onDone);
+    });
+  }
+
+  async function writeFrameAsync(responseObj, framing = replyFraming) {
     if (!responseObj || output.writableEnded || output.destroyed) return;
     const json = JSON.stringify(responseObj);
-    if (framing === "content-length") {
-      const byteLen = Buffer.byteLength(json, "utf8");
-      output.write(`Content-Length: ${byteLen}\r\n\r\n${json}`);
-    } else {
-      output.write(`${json}\n`);
+    const payload =
+      framing === "content-length"
+        ? `Content-Length: ${Buffer.byteLength(json, "utf8")}\r\n\r\n${json}`
+        : `${json}\n`;
+    let canContinue = true;
+    try {
+      canContinue = output.write(payload);
+    } catch {
+      return;
+    }
+    if (!canContinue) {
+      await waitForDrain();
     }
   }
 
+  function enqueueFrameWrite(responseObj, framing = replyFraming) {
+    processingChain = processingChain.then(() => writeFrameAsync(responseObj, framing)).catch(() => {});
+  }
+
   function enqueueJsonText(rawText, framing = replyFraming) {
-    processingChain = processingChain.then(async () => {
-      try {
-        let parsed;
+    processingChain = processingChain
+      .then(async () => {
         try {
-          parsed = JSON.parse(rawText);
+          let parsed;
+          try {
+            parsed = JSON.parse(rawText);
+          } catch {
+            await writeFrameAsync(jsonRpcError(null, -32700, "Parse error"), framing);
+            return;
+          }
+          if (Array.isArray(parsed)) {
+            await writeFrameAsync(jsonRpcError(null, -32600, "Invalid Request: batch arrays are not supported"), framing);
+            return;
+          }
+          const reply = await server.handleMessage(parsed);
+          if (reply !== null) {
+            await writeFrameAsync(reply, framing);
+          }
         } catch {
-          writeFrame(jsonRpcError(null, -32700, "Parse error"), framing);
-          return;
+          await writeFrameAsync(jsonRpcError(null, -32603, "Internal error"), framing);
         }
-        if (Array.isArray(parsed)) {
-          writeFrame(jsonRpcError(null, -32600, "Invalid Request: batch arrays are not supported"), framing);
-          return;
-        }
-        const reply = await server.handleMessage(parsed);
-        if (reply !== null) {
-          writeFrame(reply, framing);
-        }
-      } catch {
-        writeFrame(jsonRpcError(null, -32603, "Internal error"), framing);
-      }
-    });
+      })
+      .catch(() => {});
   }
 
   function drainBuffer() {
@@ -713,7 +888,7 @@ export function attachStdioTransport(server, { input = process.stdin, output = p
           if (buffer.length > 4096) {
             buffer = Buffer.alloc(0);
             framingCorrupted = true;
-            writeFrame(jsonRpcError(null, -32600, "Invalid Request: header exceeds 4 KiB"), "content-length");
+            enqueueFrameWrite(jsonRpcError(null, -32600, "Invalid Request: header exceeds 4 KiB"), "content-length");
           }
           return;
         }
@@ -724,7 +899,7 @@ export function attachStdioTransport(server, { input = process.stdin, output = p
           // Unknown or ambiguous body length -> fail closed so trailing bytes cannot smuggle NDJSON
           buffer = Buffer.alloc(0);
           framingCorrupted = true;
-          writeFrame(
+          enqueueFrameWrite(
             jsonRpcError(null, -32600, "Invalid Request: missing, malformed, or duplicate Content-Length header"),
             "content-length"
           );
@@ -742,13 +917,15 @@ export function attachStdioTransport(server, { input = process.stdin, output = p
             discardBytesRemaining = contentLength - consumeNow;
             buffer = buffer.subarray(bodyStart + consumeNow);
           }
-          writeFrame(jsonRpcError(null, -32600, `Invalid Request: frame exceeds ${MAX_FRAME_BYTES} byte cap`), "content-length");
+          enqueueFrameWrite(jsonRpcError(null, -32600, `Invalid Request: frame exceeds ${MAX_FRAME_BYTES} byte cap`), "content-length");
           continue;
         }
         const contentLength = Number(lenBig);
         if (buffer.length < bodyStart + contentLength) {
-          return; // wait for more bytes
+          awaitedBodyBytes = bodyStart + contentLength;
+          return; // wait for more bytes without O(N^2) concat
         }
+        awaitedBodyBytes = 0;
         const bodyText = buffer.subarray(bodyStart, bodyStart + contentLength).toString("utf8");
         buffer = buffer.subarray(bodyStart + contentLength);
         enqueueJsonText(bodyText, "content-length");
@@ -761,13 +938,13 @@ export function attachStdioTransport(server, { input = process.stdin, output = p
         if (buffer.length > MAX_FRAME_BYTES) {
           buffer = Buffer.alloc(0);
           discardingOversizedLine = true;
-          writeFrame(jsonRpcError(null, -32600, `Invalid Request: frame exceeds ${MAX_FRAME_BYTES} byte cap`), "ndjson");
+          enqueueFrameWrite(jsonRpcError(null, -32600, `Invalid Request: frame exceeds ${MAX_FRAME_BYTES} byte cap`), "ndjson");
         }
         return;
       }
       if (newlineIdx > MAX_FRAME_BYTES) {
         buffer = buffer.subarray(newlineIdx + 1);
-        writeFrame(jsonRpcError(null, -32600, `Invalid Request: frame exceeds ${MAX_FRAME_BYTES} byte cap`), "ndjson");
+        enqueueFrameWrite(jsonRpcError(null, -32600, `Invalid Request: frame exceeds ${MAX_FRAME_BYTES} byte cap`), "ndjson");
         continue;
       }
       replyFraming = "ndjson";
@@ -779,20 +956,64 @@ export function attachStdioTransport(server, { input = process.stdin, output = p
     }
   }
 
+  let pendingChunks = [];
+  let pendingBytes = 0;
+  let awaitedBodyBytes = 0; // >0 when waiting for Content-Length body bytes
+
+  function flushPendingIntoBuffer() {
+    if (pendingChunks.length === 0) return;
+    buffer = buffer.length === 0 ? Buffer.concat(pendingChunks, pendingBytes) : Buffer.concat([buffer, ...pendingChunks], buffer.length + pendingBytes);
+    pendingChunks = [];
+    pendingBytes = 0;
+  }
+
   const onData = (chunk) => {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
+    if (buf.length === 0) return;
+
+    // Avoid O(N^2) Buffer.concat when hostile peers dribble tiny chunks for a large frame
+    if (awaitedBodyBytes > 0 && buffer.length + pendingBytes + buf.length < awaitedBodyBytes) {
+      pendingChunks.push(buf);
+      pendingBytes += buf.length;
+      return;
+    }
+    if (
+      awaitedBodyBytes === 0 &&
+      !discardingOversizedLine &&
+      discardBytesRemaining === 0 &&
+      buffer.length >= 64 &&
+      (buffer[0] === 0x7b || buffer[0] === 0x5b) &&
+      !buf.includes(0x0a)
+    ) {
+      if (buffer.length + pendingBytes + buf.length > MAX_FRAME_BYTES) {
+        buffer = Buffer.alloc(0);
+        pendingChunks = [];
+        pendingBytes = 0;
+        discardingOversizedLine = true;
+        enqueueFrameWrite(jsonRpcError(null, -32600, `Invalid Request: frame exceeds ${MAX_FRAME_BYTES} byte cap`), "ndjson");
+        return;
+      }
+      pendingChunks.push(buf);
+      pendingBytes += buf.length;
+      return;
+    }
+
+    awaitedBodyBytes = 0;
+    flushPendingIntoBuffer();
     buffer = buffer.length === 0 ? buf : Buffer.concat([buffer, buf]);
     drainBuffer();
   };
 
   const onEnd = () => {
+    awaitedBodyBytes = 0;
+    flushPendingIntoBuffer();
     if (buffer.length > 0 && !discardingOversizedLine && discardBytesRemaining === 0 && !framingCorrupted) {
       const tail = buffer.toString("utf8").trim();
       buffer = Buffer.alloc(0);
       const lowerTail = tail.toLowerCase();
       if (tail && !lowerTail.startsWith("content-length:") && !lowerTail.startsWith("content-type:")) {
         if (Buffer.byteLength(tail, "utf8") > MAX_FRAME_BYTES) {
-          writeFrame(jsonRpcError(null, -32600, `Invalid Request: frame exceeds ${MAX_FRAME_BYTES} byte cap`), "ndjson");
+          enqueueFrameWrite(jsonRpcError(null, -32600, `Invalid Request: frame exceeds ${MAX_FRAME_BYTES} byte cap`), "ndjson");
         } else {
           enqueueJsonText(tail, "ndjson");
         }
