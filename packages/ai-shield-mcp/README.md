@@ -5,7 +5,7 @@
 [![npm version](https://img.shields.io/npm/v/@simultech369/ai-shield-mcp?color=CB3837&logo=npm)](https://www.npmjs.com/package/@simultech369/ai-shield-mcp)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat)](https://github.com/Simultech369/ai-shield-gateway/blob/master/LICENSE)
 
-Zero-MCP-SDK **Model Context Protocol (MCP)** server exposing **7 deterministic security, privacy, and Web3 treasury verification tools** over `stdio` JSON-RPC 2.0 (`2025-03-26` & `2024-11-05`), with tamper-evident **SHA-256 evidence receipts**.
+Zero-MCP-SDK **Model Context Protocol (MCP)** server exposing **9 deterministic security, privacy, and Web3 treasury verification tools** (8 offline `$0` + 1 hosted SSRF-hardened extractor) over `stdio` JSON-RPC 2.0 (`2025-03-26` & `2024-11-05`), with tamper-evident **SHA-256 evidence receipts**.
 
 - **Glama Directory & MCP Inspector:** Browse tools, check the quality score, and test online using [MCP Inspector](https://glama.ai/mcp/inspector) via the [Glama MCP Server listing](https://glama.ai/mcp/servers/Simultech369/ai-shield-gateway). Published on the Official MCP Registry as `io.github.Simultech369/ai-shield-mcp`.
 - **100% Offline Local Mode by Default (`$0`):** Zero network egress, zero host filesystem reads, zero heavy MCP SDK or third-party dependencies — installs and starts in ~1 second via `npx`.
@@ -46,7 +46,7 @@ npx -y @simultech369/ai-shield-mcp --help
 
 ---
 
-## Available MCP Tools (8)
+## Available MCP Tools (9)
 
 Every tool carries MCP `2025-03-26` read-only annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`) and returns structured JSON + a cryptographic SHA-256 receipt:
 
@@ -59,6 +59,7 @@ Every tool carries MCP `2025-03-26` read-only annotations (`readOnlyHint: true`,
 | `shield_verify_treasury_flow` | Layer 2 treasury 99%-drain circuit breaker | Stateful `BigInt` onchain-delta conservation (`totalCredited <= verifiedOnchainInflow`), single & cumulative drain-ratio HITL holds, multi-day rehearsal detection, and rapid multi-wallet fan-out guards |
 | `shield_verify_citations` | Cryptographic RAG citation verifier | Verifies verbatim and whitespace-normalized quotes strictly against caller-supplied `context_packets` (`allowFilesystem: false` — zero host file probing) |
 | `shield_council_review` | CouncilEngine offline static CWE reviewer | Offline CWE-95 (`eval`), CWE-78 (shell sinks), CWE-502 (`pickle`/unsafe YAML), CWE-89 (SQL interpolation), CWE-798 (hardcoded keys), CWE-79, and anti-wrapper silent-catch audit |
+| `shield_verify_receipt` | Universal cryptographic SHA-256 receipt verifier | Independently recomputes and timing-safe verifies all 10 `dizzy.*.v1` receipts (PII proxy, Solidity scan, EVM deposit, treasury flow, citations, Council review, GitHub Action audit, health probe, x402 payment guard, cost kill switch) |
 | `shield_extract_url` | Hosted SSRF-hardened Web-to-Markdown extractor | Pinned-DNS SSRF protection, redirect downgrade blocking, and read-only DOM serialization via hosted `AI_SHIELD_REMOTE_URL` gateway |
 
 ---

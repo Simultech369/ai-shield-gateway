@@ -20,7 +20,7 @@ inputs:
     required: false
     default: "true"
   scan-cwe:
-    description: "Run CouncilEngine offline static CWE & anti-wrapper audit on JS/TS/Python/Solidity files"
+    description: "Run CouncilEngine offline static CWE & anti-wrapper audit on JS/TS/Python files"
     required: false
     default: "true"
   scan-secrets:
@@ -39,6 +39,10 @@ inputs:
     description: "Post or update a sticky Markdown security report comment on pull requests"
     required: false
     default: "false"
+  sarif-file:
+    description: "Optional relative path inside workspace to write a GitHub Code Scanning SARIF 2.1.0 JSON report"
+    required: false
+    default: ""
   github-token:
     description: "GitHub token used when post-pr-comment is true"
     required: false
@@ -53,8 +57,12 @@ outputs:
     description: "Number of HIGH findings detected"
   total-findings:
     description: "Total findings across all enabled deterministic scanners"
+  suppressed-count:
+    description: "Number of findings suppressed via auditable inline ai-shield-ignore directives"
   files-scanned:
     description: "Total source files scanned"
+  sarif-file:
+    description: "Relative path to the generated SARIF 2.1.0 file when sarif-file input is set"
   receipt-sha256:
     description: "Tamper-evident SHA-256 receipt hash for this audit run"
 

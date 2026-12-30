@@ -1,7 +1,7 @@
 import type { Readable, Writable } from "node:stream";
 
 export declare const MCP_SERVER_NAME = "ai-shield-gateway";
-export declare const MCP_SERVER_VERSION = "1.4.0";
+export declare const MCP_SERVER_VERSION = "1.5.0";
 export declare const SUPPORTED_PROTOCOL_VERSIONS: readonly ["2025-03-26", "2024-11-05"];
 export declare const MAX_FRAME_BYTES = 1048576;
 export declare const MAX_TOOL_TEXT_CHARS = 200000;
@@ -17,7 +17,8 @@ export type AiShieldToolName =
   | "shield_verify_treasury_flow"
   | "shield_verify_citations"
   | "shield_council_review"
-  | "shield_extract_url";
+  | "shield_extract_url"
+  | "shield_verify_receipt";
 
 export interface McpToolAnnotations {
   readonly readOnlyHint: boolean;

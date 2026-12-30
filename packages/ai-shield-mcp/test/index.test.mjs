@@ -118,8 +118,8 @@ async function runTests() {
 
   // 4. Programmatic ESM export smoke check
   assert.equal(MCP_SERVER_NAME, "ai-shield-gateway");
-  assert.equal(MCP_SERVER_VERSION, "1.4.0");
-  assert.equal(MCP_TOOLS.length, 8);
+  assert.equal(MCP_SERVER_VERSION, "1.5.0");
+  assert.equal(MCP_TOOLS.length, 9);
   const programmatic = createAiShieldMcpServer();
   const initReply = await programmatic.handleMessage({
     jsonrpc: "2.0",
@@ -207,13 +207,36 @@ async function runTests() {
 
     const lines = rpcRes.stdout.trim().split("\n").map((l) => JSON.parse(l));
     assert.equal(lines.length, 5, "Expected 5 JSON-RPC replies (notification silent)");
-    assert.equal(lines[1].result.tools.length, 8);
+    assert.equal(lines[1].result.tools.length, 9);
     const maskBody = JSON.parse(lines[2].result.content[0].text);
     assert.equal(maskBody.entities_masked, 2);
     const solBody = JSON.parse(lines[3].result.content[0].text);
     assert.ok(solBody.issues.some((i) => i.rule_id === "TX_ORIGIN_USAGE"));
     const tfBody = JSON.parse(lines[4].result.content[0].text);
     assert.equal(tfBody.verdict, "HALT_CRITICAL_BREACH");
+
+    // 5c. Verify receipts end-to-end inside isolated temp dir via shield_verify_receipt
+    const rvRes = await runSpawn(isolatedBin, ["--stdio"], {
+      cwd: tmpDir,
+      stdinLines: [
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "shield_verify_receipt", arguments: { receipt: tfBody } },
+        }),
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "shield_verify_receipt", arguments: { receipt: { ...solBody.receipt, security_score: 100 } } },
+        }),
+      ],
+    });
+    assert.equal(rvRes.code, 0);
+    const rvLines = rvRes.stdout.trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(JSON.parse(rvLines[0].result.content[0].text).valid, true);
+    assert.equal(JSON.parse(rvLines[1].result.content[0].text).valid, false);
     console.log("✔ Isolated out-of-repo temp directory E2E (zero parent repo / zero node_modules) passed cleanly");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

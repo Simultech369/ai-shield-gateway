@@ -35,6 +35,7 @@ Every protected route fails closed on malformed input and emits tamper-evident S
 | `POST /v1/scan-contract` | Solidity invariant & deposit-bug linter | Linear-time balanced parser (~2 ms on 190 KB adversarial ReDoS inputs) |
 | `POST /v1/extract` | AI-agent Web-to-Markdown extractor | SSRF guard blocking private IPv4/IPv6/CGNAT, DNS rebinding, unsafe redirects & >2 MB payloads |
 | `POST /v1/verify-citations` | RAG citation grounding verifier | Verbatim verification against supplied `context_packets` (zero filesystem access by default) |
+| `POST /v1/verify-receipt` | **Free public** SHA-256 receipt verifier | Independently recomputes & timing-safe verifies all 10 `dizzy.*.v1` receipt schemas (`$0`, no auth/paywall) |
 
 <details>
 <summary><strong>Inspect live verified JSON responses (<code>/v1/mask</code> &amp; <code>/v1/verify-deposit</code>)</strong></summary>
@@ -95,7 +96,7 @@ flowchart TB
     Caller -->|"Web2 API Key"| Rapid["Rail 1: RapidAPI Marketplace<br/>Credit card billing · X-RapidAPI-Proxy-Secret"]
     Caller -->|"HTTP 402 + EIP-3009 USDC"| X402["Rail 2: x402 v2 on Base Mainnet (eip155:8453)<br/>$0.05 USDC · Bazaar JSON schemas · CDP Facilitator"]
     Caller -->|"P2P OpenAI Skills (Base USDC)"| Antseed["Rail 3: Antseed P2P Seller Plugin<br/>@simultech369/antseed-provider-ai-shield · 5 Skills"]
-    Caller -->|"MCP JSON-RPC 2.0 (stdio)"| Mcp["Rail 4: Standalone MCP Package<br/>npx -y @simultech369/ai-shield-mcp · 7 Tools"]
+    Caller -->|"MCP JSON-RPC 2.0 (stdio)"| Mcp["Rail 4: Standalone MCP Package<br/>npx -y @simultech369/ai-shield-mcp · 9 Tools"]
     Rapid --> Engine["AI Shield Gateway Engine<br/>PII Proxy · Deposit Verifier · Treasury Guard · Solidity Linter · Extractor · Grounding"]
     X402 --> Engine
     Antseed --> Engine
@@ -129,12 +130,12 @@ flowchart TB
   - **`council-code-review`** — CouncilEngine-aligned offline CWE & anti-wrapper static review + SHA-256 receipt (no upstream LLM key needed)
 
 ### Rail 4: Zero-MCP-SDK Standalone MCP Server (`@simultech369/ai-shield-mcp`)
-- Run via `npx -y @simultech369/ai-shield-mcp` (from [`packages/ai-shield-mcp`](./packages/ai-shield-mcp), or locally via `npm run mcp`) in Claude Desktop, Claude Code (`claude mcp add ai-shield -- npx -y @simultech369/ai-shield-mcp`), Cursor, Windsurf, Cline, or Antigravity to expose **8 deterministic security & privacy tools** over stdio JSON-RPC 2.0 (`2025-03-26` & `2024-11-05`, zero external MCP SDK deps, auto-detecting NDJSON and `Content-Length` framing):
-  - **7 offline `$0` tools:** `shield_mask_pii`, `shield_unmask_pii`, `shield_scan_solidity`, `shield_verify_deposit` (receipt mode), `shield_verify_treasury_flow`, `shield_verify_citations` (zero filesystem access), and `shield_council_review`
+- Run via `npx -y @simultech369/ai-shield-mcp` (from [`packages/ai-shield-mcp`](./packages/ai-shield-mcp), or locally via `npm run mcp`) in Claude Desktop, Claude Code (`claude mcp add ai-shield -- npx -y @simultech369/ai-shield-mcp`), Cursor, Windsurf, Cline, or Antigravity to expose **9 deterministic security & privacy tools** over stdio JSON-RPC 2.0 (`2025-03-26` & `2024-11-05`, zero external MCP SDK deps, auto-detecting NDJSON and `Content-Length` framing):
+  - **8 offline `$0` tools:** `shield_mask_pii`, `shield_unmask_pii`, `shield_scan_solidity`, `shield_verify_deposit` (receipt mode), `shield_verify_treasury_flow`, `shield_verify_citations` (zero filesystem access), `shield_council_review`, and `shield_verify_receipt` (universal cryptographic verifier for all 10 `dizzy.*.v1` schemas)
   - **Hosted-only capabilities (opt-in via `AI_SHIELD_REMOTE_URL`):** `shield_extract_url` (pinned-DNS SSRF-hardened Web-to-Markdown extractor) and `tx_hash`-only live Base/Ethereum RPC resolution in `shield_verify_deposit`
 
 ### Rail 5: Reusable Zero-Dependency GitHub Action (`action.yml`)
-- Drop into any repo's `.github/workflows/ai-shield.yml` to run deterministic Solidity deposit-bug scanning, CouncilEngine CWE auditing, and secret-leak detection on every PR with signed SHA-256 receipts (zero `npm install`, runs natively on `node20`):
+- Drop into any repo's `.github/workflows/ai-shield.yml` to run deterministic Solidity deposit-bug scanning, CouncilEngine CWE auditing, and secret-leak detection on every PR with signed SHA-256 receipts, **GitHub Code Scanning SARIF 2.1.0 export**, and **auditable inline suppressions** (`// ai-shield-ignore RULE_ID: reason` — never wildcards, never secrets; zero `npm install`, runs natively on `node20`):
 ```yaml
 - uses: Simultech369/ai-shield-gateway@v1.4.0
   with:
@@ -142,11 +143,16 @@ flowchart TB
     scan-solidity: true
     scan-cwe: true
     scan-secrets: true
+    sarif-file: ai-shield-results.sarif
     post-pr-comment: true
+- uses: github/codeql-action/upload-sarif@v3
+  if: always()
+  with:
+    sarif_file: ai-shield-results.sarif
 ```
-- **Offline by default ($0, zero network egress, zero third-party runtime imports):** executes all 7 engines locally in-process.
+- **Offline by default ($0, zero network egress, zero third-party runtime imports):** executes all 8 local engines in-process.
 - **Opt-in Remote Gateway Mode:** set `AI_SHIELD_REMOTE_URL=https://ai-shield-gateway-7zlt.onrender.com` (plus `AI_SHIELD_API_KEY` or `AI_SHIELD_RAPIDAPI_SECRET`); enforces HTTPS + `redirect: "error"` and decodes `402` x402 challenges via `@simultech369/dizzy-control-plane` without auto-spending funds.
-- **Glama MCP Directory & Online Inspector:** View the live listing on [Glama (`Simultech369/ai-shield-gateway`)](https://glama.ai/mcp/servers/Simultech369/ai-shield-gateway) to browse all 7 tools, check its quality score, or test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) before installing. Also published on the Official MCP Registry (`io.github.Simultech369/ai-shield-mcp`).
+- **Glama MCP Directory & Online Inspector:** View the live listing on [Glama (`Simultech369/ai-shield-gateway`)](https://glama.ai/mcp/servers/Simultech369/ai-shield-gateway) to browse all tools, check its quality score, or test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) before installing. Also published on the Official MCP Registry (`io.github.Simultech369/ai-shield-mcp`).
 ```json
 {
   "mcpServers": {

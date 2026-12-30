@@ -410,6 +410,31 @@
           }
         }
       }
+    },
+    "/v1/verify-receipt": {
+      "post": {
+        "summary": "Verify Cryptographic Receipt",
+        "description": "Free public deterministic SHA-256 verifier for all 10 dizzy.*.v1 evidence receipts (PII proxy, Solidity scan, EVM deposit, treasury flow, citations, Council review, GitHub Action audit, health probe, x402 payment guard, and cost kill switch).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Either a standalone dizzy.*.v1 receipt object or a full response envelope containing receipt (plus findings, breaches, or suppressedFindings when bound)"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cryptographic verification verdict with claimed and recomputed SHA-256 digests"
+          },
+          "400": {
+            "description": "Empty or malformed request body"
+          }
+        }
+      }
     }
   }
 }

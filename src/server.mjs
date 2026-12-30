@@ -15,6 +15,7 @@ import { scanSolidityCode } from "./engine/solidity_scanner.mjs";
 import { verifyDepositReceipt } from "./engine/deposit_verifier.mjs";
 import { fetchDepositReceiptByTxHash, DepositRpcError } from "./engine/deposit_rpc_fetcher.mjs";
 import { evaluateTreasuryFlowGuard } from "./engine/treasury_flow_guard.mjs";
+import { verifyDizzyReceipt } from "./engine/receipt_verifier.mjs";
 import {
   ANTSEED_SKILL_MODELS,
   DETERMINISTIC_SKILL_IDS,
@@ -29,7 +30,7 @@ import {
   resolveFacilitatorSelection,
 } from "./middleware/paywall.mjs";
 
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 const OPENAPI_SPEC_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "openapi.json");
 let cachedOpenApiSpec = null;
 try {
@@ -61,6 +62,24 @@ export function createApp(options = {}) {
   const facilitatorMode = options.facilitatorClient ? "custom" : resolveFacilitatorSelection(options).mode;
 
   app.use(cors());
+
+  // 2d. Public Cryptographic Receipt Verifier (mounted before global 1mb parser with tighter 256kb DoS cap, zero paywall)
+  app.post("/v1/verify-receipt", express.json({ limit: "256kb" }), (req, res) => {
+    try {
+      const payload = bodyObject(req);
+      if (Object.keys(payload).length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: "Provide a dizzy.*.v1 receipt object (or full response envelope with 'receipt').",
+        });
+      }
+      const verification = verifyDizzyReceipt(payload);
+      return res.json(verification);
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err?.message || "Receipt verification failed" });
+    }
+  });
+
   app.use(express.json({ limit: "1mb" }));
 
   // 1. Health Probe
@@ -105,6 +124,7 @@ export function createApp(options = {}) {
         "POST /v1/scan-contract": "Solidity invariant, deposit-processing & security linter",
         "POST /v1/verify-deposit": "Deterministic fail-closed EVM ERC-20 deposit receipt verifier (USDC/cbBTC canonical contracts, decimals, reorg, ERC-721 spoof & replay guards)",
         "POST /v1/verify-treasury-flow": "Layer 2 stateful treasury rehearsal & 99%-drain velocity circuit breaker (onchain-delta conservation, drain-ratio HITL gate, multi-day rehearsal & fan-out detection)",
+        "POST /v1/verify-receipt": "Free public cryptographic SHA-256 verifier for all 10 dizzy.*.v1 receipt schemas",
       },
     });
   });

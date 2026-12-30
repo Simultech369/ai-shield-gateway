@@ -14,6 +14,7 @@ const ENGINE_MODULES = [
   "treasury_flow_guard.mjs",
   "citation_grounding_verifier.mjs",
   "antseed_skills.mjs",
+  "receipt_verifier.mjs",
 ];
 
 function toStrictLf(content) {
@@ -72,4 +73,4 @@ for (const metaFile of ["package.json", "server.json", "README.md"]) {
   }
 }
 
-console.log("Built @simultech369/ai-shield-mcp (bin/ai-shield-mcp.js, dist/index.js, dist/index.d.ts, 7 LF engines)");
+console.log("Built @simultech369/ai-shield-mcp (bin/ai-shield-mcp.js, dist/index.js, dist/index.d.ts, 8 LF engines)");

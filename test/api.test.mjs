@@ -756,6 +756,36 @@ async function runTests() {
       assert.equal(flowRes.data.hitl_required, true);
       assert.equal(flowRes.data.conservation.conserved, false);
       console.log("✔ POST /v1/verify-treasury-flow halts unbacked credits and 99%-drain sweeps end-to-end");
+
+      // 13. POST /v1/verify-receipt (Free unauthenticated public SHA-256 verifier — zero paywall)
+      const verifyFlowOk = await request("POST", "/v1/verify-receipt", flowRes.data);
+      assert.equal(verifyFlowOk.status, 200, "POST /v1/verify-receipt must bypass paywall ($0 public verifier)");
+      assert.equal(verifyFlowOk.data.valid, true);
+      assert.equal(verifyFlowOk.data.schema_version, "dizzy.treasury_flow_guard_receipt.v1");
+
+      const tamperedFlow = structuredClone(flowRes.data);
+      tamperedFlow.breaches[0].severity = "LOW";
+      const verifyFlowBad = await request("POST", "/v1/verify-receipt", tamperedFlow);
+      assert.equal(verifyFlowBad.status, 200);
+      assert.equal(verifyFlowBad.data.valid, false);
+      assert.match(verifyFlowBad.data.reason, /TAMPER DETECTED/);
+
+      const emptyVerify = await request("POST", "/v1/verify-receipt", {});
+      assert.equal(emptyVerify.status, 400);
+
+      // Remote MCP 2-level wrapped envelope `{ receipt: flowRes.data }` verifies cleanly too
+      const nestedVerify = await request("POST", "/v1/verify-receipt", { receipt: flowRes.data });
+      assert.equal(nestedVerify.status, 200);
+      assert.equal(nestedVerify.data.valid, true);
+
+      // Tighter 256kb DoS limit on public unauthenticated /v1/verify-receipt rejects >256kb with HTTP 413
+      const oversizedVerify = await request("POST", "/v1/verify-receipt", {
+        schema_version: "dizzy.solidity_scan_receipt.v1",
+        evidence_sha256: "a".repeat(64),
+        padding: "x".repeat(300_000),
+      });
+      assert.equal(oversizedVerify.status, 413, "Public /v1/verify-receipt must reject >256kb payloads with 413");
+      console.log("✔ POST /v1/verify-receipt verifies valid/nested receipts ($0 public), flags tampering, and enforces 256kb DoS cap");
     }
 
     console.log("\nALL API, AES-256-GCM & @x402/express v2 TEST SUITES PASSED CLEANLY!");

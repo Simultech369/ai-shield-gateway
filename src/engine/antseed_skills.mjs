@@ -180,20 +180,26 @@ export function runCouncilCodeReview(code) {
   ];
 
   for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx];
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*")) {
-      continue;
-    }
-    for (const rule of lineRules) {
-      if (rule.match(line)) {
-        findings.push({
-          id: rule.id,
-          severity: rule.severity,
-          title: rule.title,
-          line: idx + 1,
-          remediation: rule.remediation,
-        });
+    // Evaluate ECMAScript U+2028/U+2029 segments separately so `// comment\u2028eval(x)` cannot hide code,
+    // while preserving exact physical 1-based line numbers across the file.
+    const segments = lines[idx].split(/[\u2028\u2029]/);
+    const matchedRuleIdsOnLine = new Set();
+    for (const seg of segments) {
+      const trimmed = seg.trim();
+      if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*")) {
+        continue;
+      }
+      for (const rule of lineRules) {
+        if (!matchedRuleIdsOnLine.has(rule.id) && rule.match(seg)) {
+          matchedRuleIdsOnLine.add(rule.id);
+          findings.push({
+            id: rule.id,
+            severity: rule.severity,
+            title: rule.title,
+            line: idx + 1,
+            remediation: rule.remediation,
+          });
+        }
       }
     }
   }

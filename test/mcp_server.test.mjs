@@ -11,6 +11,8 @@ import {
   createAiShieldMcpServer,
   validateRemoteBaseUrl,
 } from "../src/mcp/server.mjs";
+import { verifyDizzyReceipt } from "../src/engine/receipt_verifier.mjs";
+import { runCouncilCodeReview } from "../src/engine/antseed_skills.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BIN_PATH = path.resolve(__dirname, "..", "bin", "ai-shield-mcp.mjs");
@@ -46,7 +48,7 @@ async function runTests() {
 
     const listed = await server.handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     assert.equal(listed.result.tools.length, MCP_TOOLS.length);
-    assert.equal(listed.result.tools.length, 8);
+    assert.equal(listed.result.tools.length, 9);
     assert.equal(listed.result.tools[0].annotations.readOnlyHint, true);
     assert.equal(listed.result.tools[0].annotations.openWorldHint, false);
     const extractTool = listed.result.tools.find((t) => t.name === "shield_extract_url");
@@ -283,7 +285,32 @@ async function runTests() {
     });
     assert.equal(offlineTxHash.result.isError, true);
     assert.equal(JSON.parse(offlineTxHash.result.content[0].text).hosted_gateway_required, true);
-    console.log("✔ All 7 local offline MCP tools + hosted-only fail-closed guards executed & passed");
+
+    // 2h. Universal cryptographic receipt verifier (valid + tamper detection)
+    const verifyOk = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 19,
+      method: "tools/call",
+      params: {
+        name: "shield_verify_receipt",
+        arguments: { receipt: maskData.receipt },
+      },
+    });
+    assert.equal(verifyOk.result.isError, false);
+    assert.equal(JSON.parse(verifyOk.result.content[0].text).valid, true);
+
+    const verifyTampered = await server.handleMessage({
+      jsonrpc: "2.0",
+      id: 191,
+      method: "tools/call",
+      params: {
+        name: "shield_verify_receipt",
+        arguments: { receipt: { ...maskData.receipt, entities_masked_count: 999 } },
+      },
+    });
+    assert.equal(verifyTampered.result.isError, false);
+    assert.equal(JSON.parse(verifyTampered.result.content[0].text).valid, false);
+    console.log("✔ All 8 local offline MCP tools + hosted-only fail-closed guards executed & passed");
   }
 
   // 3. Error boundaries: protocol errors vs MCP tool isError:true
@@ -432,7 +459,26 @@ async function runTests() {
     });
     assert.equal(okRemoteTx.result.isError, false);
     assert.equal(lastRemoteUrl, "https://ai-shield-gateway-7zlt.onrender.com/v1/verify-deposit");
-    console.log("✔ Remote mode HTTPS lock, redirect:'error', shield_extract_url, remote tx_hash, & 402 decoding passed");
+
+    // Remote-mode shield_verify_receipt forwarding full response envelope to /v1/verify-receipt verifies cleanly
+    const remoteVerifyServer = createAiShieldMcpServer({
+      remoteBaseUrl: "https://ai-shield-gateway-7zlt.onrender.com",
+      fetchImpl: async (u, init) => {
+        assert.equal(u, "https://ai-shield-gateway-7zlt.onrender.com/v1/verify-receipt");
+        const parsedBody = JSON.parse(init.body);
+        return new Response(JSON.stringify(verifyDizzyReceipt(parsedBody)), { status: 200 });
+      },
+    });
+    const councilFullEnv = runCouncilCodeReview("import pickle\npickle.loads(x)\n");
+    const remoteVerifyFull = await remoteVerifyServer.handleMessage({
+      jsonrpc: "2.0",
+      id: 36,
+      method: "tools/call",
+      params: { name: "shield_verify_receipt", arguments: { receipt: councilFullEnv } },
+    });
+    assert.equal(remoteVerifyFull.result.isError, false);
+    assert.equal(JSON.parse(remoteVerifyFull.result.content[0].text).valid, true);
+    console.log("✔ Remote mode HTTPS lock, redirect:'error', shield_extract_url, remote tx_hash, remote verify-receipt, & 402 decoding passed");
   }
 
   // 5. Dual-framing byte-accurate transport (UTF-8 multi-byte Content-Length + NDJSON + 1 MiB DoS cap)
@@ -533,7 +579,7 @@ async function runTests() {
     assert.equal(r1.id, 1);
     assert.equal(r1.result.protocolVersion, "2025-03-26");
     assert.equal(r2.id, 2);
-    assert.equal(r2.result.tools.length, 8);
+    assert.equal(r2.result.tools.length, 9);
 
     // CLI --version and --help exit immediately with code 0 without waiting on stdin
     for (const flag of ["--version", "--help"]) {

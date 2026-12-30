@@ -7,3 +7,4 @@ npm-debug.log*
 packages/ai-shield-mcp/dist/
 packages/ai-shield-mcp/bin/
 packages/ai-shield-mcp/LICENSE
+ai-shield-results.sarif

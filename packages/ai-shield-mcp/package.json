@@ -1,8 +1,8 @@
 {
   "name": "@simultech369/ai-shield-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "mcpName": "io.github.Simultech369/ai-shield-mcp",
-  "description": "Zero-MCP-SDK security & privacy MCP server exposing 7 deterministic offline tools + hosted SSRF-hardened web extraction and live Base/ETH tx_hash deposit verification with SHA-256 receipts",
+  "description": "Zero-MCP-SDK security & privacy MCP server exposing 8 deterministic offline tools (including universal SHA-256 receipt verification) + hosted SSRF-hardened web extraction and live Base/ETH tx_hash deposit verification",
   "type": "module",
   "bin": {
     "ai-shield-mcp": "bin/ai-shield-mcp.js"

@@ -1,8 +1,9 @@
 /**
  * AI Shield Gateway — Zero-MCP-SDK Dependency MCP Server (JSON-RPC 2.0 over stdio)
  *
- * Exposes 7 deterministic security & privacy tools to Claude Desktop, Cursor,
- * Windsurf, Antigravity, Cline, and OpenAI Agents with zero external MCP SDK deps:
+ * Exposes 9 deterministic security & privacy tools (8 offline $0 engines + 1 hosted
+ * SSRF-hardened web extractor) to Claude Desktop, Cursor, Windsurf, Antigravity, Cline,
+ * and OpenAI Agents with zero external MCP SDK deps:
  *   - shield_mask_pii
  *   - shield_unmask_pii
  *   - shield_scan_solidity
@@ -10,6 +11,8 @@
  *   - shield_verify_treasury_flow
  *   - shield_verify_citations
  *   - shield_council_review
+ *   - shield_verify_receipt
+ *   - shield_extract_url (hosted gateway mode)
  *
  * Modes:
  *   - Default (local): 100% offline, zero network egress, zero filesystem reads, zero
@@ -28,9 +31,10 @@ import { verifyDepositReceipt } from "../engine/deposit_verifier.mjs";
 import { evaluateTreasuryFlowGuard } from "../engine/treasury_flow_guard.mjs";
 import { CitationGroundingVerifier } from "../engine/citation_grounding_verifier.mjs";
 import { runCouncilCodeReview } from "../engine/antseed_skills.mjs";
+import { verifyDizzyReceipt } from "../engine/receipt_verifier.mjs";
 
 export const MCP_SERVER_NAME = "ai-shield-gateway";
-export const MCP_SERVER_VERSION = "1.4.0";
+export const MCP_SERVER_VERSION = "1.5.0";
 export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(["2025-03-26", "2024-11-05"]);
 export const MAX_FRAME_BYTES = 1_048_576; // 1 MiB inbound frame cap
 export const MAX_TOOL_TEXT_CHARS = 200_000;
@@ -47,6 +51,7 @@ const TOOL_TO_REMOTE_PATH = Object.freeze({
   shield_verify_citations: "/v1/verify-citations",
   shield_council_review: "/v1/chat/completions",
   shield_extract_url: "/v1/extract",
+  shield_verify_receipt: "/v1/verify-receipt",
 });
 
 const LOCAL_READONLY_ANNOTATIONS = Object.freeze({
@@ -219,6 +224,38 @@ export const MCP_TOOLS = Object.freeze([
       },
     },
   },
+  {
+    name: "shield_verify_receipt",
+    title: "Universal Cryptographic Receipt Verifier",
+    description:
+      "Independently recomputes and timing-safe verifies SHA-256 digests across all 10 dizzy.*.v1 receipts (PII proxy, Solidity scan, EVM deposit, treasury flow, citations, Council review, GitHub Action audit, health probe, x402 payment guard, and cost kill switch).",
+    annotations: LOCAL_READONLY_ANNOTATIONS,
+    inputSchema: {
+      type: "object",
+      required: ["receipt"],
+      properties: {
+        receipt: {
+          type: "object",
+          description: "A dizzy.*.v1 receipt object or full response envelope containing 'receipt'",
+        },
+        findings: {
+          type: "array",
+          items: { type: "object" },
+          description: "Optional outer findings array (required for standalone council_review or github_action_audit receipts)",
+        },
+        breaches: {
+          type: "array",
+          items: { type: "object" },
+          description: "Optional outer breaches array (required for standalone treasury_flow_guard receipts)",
+        },
+        suppressed_findings: {
+          type: "array",
+          items: { type: "object" },
+          description: "Optional outer suppressed findings array (required for v1.5+ github_action_audit receipts with suppressions)",
+        },
+      },
+    },
+  },
 ]);
 
 const REMOTE_MCP_TOOLS = Object.freeze(
@@ -280,7 +317,7 @@ export function formatCliHelp(binName = "ai-shield-mcp") {
     `  ${binName} --help | -h                      Show this help message and exit`,
     `  ${binName} --version | -v                   Print server version and exit`,
     "",
-    "Tools (7 offline $0 deterministic engines + 1 hosted SSRF-hardened extractor):",
+    "Tools (8 offline $0 deterministic engines + 1 hosted SSRF-hardened extractor):",
     ...MCP_TOOLS.map((t) => `  - ${t.name.padEnd(28)} ${t.title}`),
     "",
     "Optional Environment Variables (Opt-In Remote HTTPS Gateway Mode):",
@@ -536,6 +573,22 @@ export function validateToolArguments(name, args) {
       return null;
     }
 
+    case "shield_verify_receipt": {
+      if (!isPlainObject(args.receipt)) {
+        return "Missing required 'receipt' JSON object (either a dizzy.*.v1 receipt or full response envelope).";
+      }
+      if (args.findings !== undefined && !Array.isArray(args.findings)) {
+        return "'findings' must be an array when supplied.";
+      }
+      if (args.breaches !== undefined && !Array.isArray(args.breaches)) {
+        return "'breaches' must be an array when supplied.";
+      }
+      if (args.suppressed_findings !== undefined && !Array.isArray(args.suppressed_findings)) {
+        return "'suppressed_findings' must be an array when supplied.";
+      }
+      return null;
+    }
+
     default:
       return `Unknown tool: '${name}'`;
   }
@@ -676,6 +729,16 @@ export function createAiShieldMcpServer(options = {}) {
             hosted_gateway_required: true,
             recommended_remote_url: "https://ai-shield-gateway-7zlt.onrender.com",
           }
+        );
+      }
+
+      case "shield_verify_receipt": {
+        return toolSuccess(
+          verifyDizzyReceipt(args.receipt, {
+            findings: args.findings,
+            breaches: args.breaches,
+            suppressedFindings: args.suppressed_findings,
+          })
         );
       }
 

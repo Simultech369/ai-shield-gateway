@@ -697,8 +697,8 @@ export function createPaywallMiddleware(options = {}) {
       const rapidApiSecret = options.rapidApiSecret ?? process.env.RAPIDAPI_PROXY_SECRET;
       const adminApiKey = options.adminApiKey ?? process.env.ADMIN_API_KEY;
 
-      // 1. Allow health and documentation endpoints freely
-      if (req.path === "/health" || req.path === "/openapi.json" || req.path === "/") {
+      // 1. Allow health, documentation, and free cryptographic receipt verification freely
+      if (req.path === "/health" || req.path === "/openapi.json" || req.path === "/v1/verify-receipt" || req.path === "/") {
         return next();
       }
 
