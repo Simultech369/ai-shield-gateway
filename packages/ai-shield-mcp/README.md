@@ -42,6 +42,8 @@ claude mcp add ai-shield -- npx -y @simultech369/ai-shield-mcp
 ```bash
 npx -y @simultech369/ai-shield-mcp --version
 npx -y @simultech369/ai-shield-mcp --help
+npx -y @simultech369/ai-shield-mcp verify receipt.json   # offline SHA-256 check (exit 0=valid, 1=invalid)
+cat receipt.json | npx -y @simultech369/ai-shield-mcp verify -
 ```
 
 ---

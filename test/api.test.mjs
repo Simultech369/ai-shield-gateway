@@ -786,6 +786,35 @@ async function runTests() {
       });
       assert.equal(oversizedVerify.status, 413, "Public /v1/verify-receipt must reject >256kb payloads with 413");
       console.log("✔ POST /v1/verify-receipt verifies valid/nested receipts ($0 public), flags tampering, and enforces 256kb DoS cap");
+
+      // 14. GET /verify, GET /verify.js, and GET /verify/sample (interactive CSP-hardened verifier UI)
+      const htmlRes = await fetch(`${baseUrl}/verify`);
+      assert.equal(htmlRes.status, 200);
+      assert.match(htmlRes.headers.get("content-type") || "", /text\/html/);
+      const csp = htmlRes.headers.get("content-security-policy") || "";
+      assert.ok(csp.includes("script-src 'self'"), "CSP must lock scripts to 'self' with zero inline script execution");
+      assert.equal(htmlRes.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(htmlRes.headers.get("x-frame-options"), "DENY");
+      const htmlText = await htmlRes.text();
+      assert.ok(htmlText.includes('<script src="/verify.js" defer></script>'));
+
+      const jsRes = await fetch(`${baseUrl}/verify.js`);
+      assert.equal(jsRes.status, 200);
+      assert.match(jsRes.headers.get("content-type") || "", /javascript/);
+      const jsText = await jsRes.text();
+      assert.equal(jsText.includes("innerHTML"), false, "verify.js must use textContent only (zero innerHTML)");
+
+      for (const kind of ["solidity", "treasury"]) {
+        const sampleRes = await request("GET", `/verify/sample?kind=${kind}`);
+        assert.equal(sampleRes.status, 200);
+        const checkSample = await request("POST", "/v1/verify-receipt", sampleRes.data);
+        assert.equal(checkSample.status, 200);
+        assert.equal(checkSample.data.valid, true, `Live /verify/sample?kind=${kind} must verify valid`);
+      }
+      // P1-4 regression: Express qs object query parameter `?kind[toString]=x` must never 500
+      const weirdKindRes = await request("GET", "/verify/sample?kind[toString]=x");
+      assert.equal(weirdKindRes.status, 200);
+      console.log("✔ GET /verify, /verify.js (CSP-hardened, zero innerHTML), and /verify/sample verified end-to-end");
     }
 
     console.log("\nALL API, AES-256-GCM & @x402/express v2 TEST SUITES PASSED CLEANLY!");

@@ -101,7 +101,7 @@ export interface StdioTransportHandle {
 export declare function formatCliHelp(binName?: string): string;
 export declare function handleCliFlags(
   argv?: string[],
-  streams?: { stdout?: Pick<Writable, "write">; stderr?: Pick<Writable, "write"> }
+  streams?: { stdout?: Pick<Writable, "write">; stderr?: Pick<Writable, "write">; stdinText?: string }
 ): 0 | 1 | null;
 export declare function validateRemoteBaseUrl(rawUrl: string | null | undefined): string | null;
 export declare function validateToolArguments(name: string, args: Record<string, unknown>): string | null;

@@ -35,7 +35,8 @@ Every protected route fails closed on malformed input and emits tamper-evident S
 | `POST /v1/scan-contract` | Solidity invariant & deposit-bug linter | Linear-time balanced parser (~2 ms on 190 KB adversarial ReDoS inputs) |
 | `POST /v1/extract` | AI-agent Web-to-Markdown extractor | SSRF guard blocking private IPv4/IPv6/CGNAT, DNS rebinding, unsafe redirects & >2 MB payloads |
 | `POST /v1/verify-citations` | RAG citation grounding verifier | Verbatim verification against supplied `context_packets` (zero filesystem access by default) |
-| `POST /v1/verify-receipt` | **Free public** SHA-256 receipt verifier | Independently recomputes & timing-safe verifies all 10 `dizzy.*.v1` receipt schemas (`$0`, no auth/paywall) |
+| `POST /v1/verify-receipt` | **Free public** SHA-256 receipt verifier | Independently recomputes & timing-safe verifies all 10 `dizzy.*.v1` receipt schemas (`$0`, no auth/paywall, resilient to `jsonb` / `jq -S` key reordering) |
+| `GET /verify` | Interactive browser receipt verifier | Zero-dependency, CSP-locked UI for live SHA-256 verification & tamper demos (`https://ai-shield-gateway-7zlt.onrender.com/verify`) |
 
 <details>
 <summary><strong>Inspect live verified JSON responses (<code>/v1/mask</code> &amp; <code>/v1/verify-deposit</code>)</strong></summary>
@@ -145,11 +146,13 @@ flowchart TB
     scan-secrets: true
     sarif-file: ai-shield-results.sarif
     post-pr-comment: true
-- uses: github/codeql-action/upload-sarif@v3
-  if: always()
+- uses: github/codeql-action/upload-sarif@v4
+  if: (success() || failure()) && hashFiles('ai-shield-results.sarif') != ''
   with:
     sarif_file: ai-shield-results.sarif
 ```
+- Full copy-pasteable starter workflow: [`examples/github-code-scanning.yml`](./examples/github-code-scanning.yml).
+- **Offline CLI receipt verification (`$0`):** verify any saved `dizzy.*.v1` JSON receipt from CI or terminal via `npx -y @simultech369/ai-shield-mcp verify receipt.json` (or pipe via `verify -`).
 - **Offline by default ($0, zero network egress, zero third-party runtime imports):** executes all 8 local engines in-process.
 - **Opt-in Remote Gateway Mode:** set `AI_SHIELD_REMOTE_URL=https://ai-shield-gateway-7zlt.onrender.com` (plus `AI_SHIELD_API_KEY` or `AI_SHIELD_RAPIDAPI_SECRET`); enforces HTTPS + `redirect: "error"` and decodes `402` x402 challenges via `@simultech369/dizzy-control-plane` without auto-spending funds.
 - **Glama MCP Directory & Online Inspector:** View the live listing on [Glama (`Simultech369/ai-shield-gateway`)](https://glama.ai/mcp/servers/Simultech369/ai-shield-gateway) to browse all tools, check its quality score, or test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) before installing. Also published on the Official MCP Registry (`io.github.Simultech369/ai-shield-mcp`).

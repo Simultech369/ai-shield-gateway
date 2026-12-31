@@ -237,6 +237,20 @@ async function runTests() {
     const rvLines = rvRes.stdout.trim().split("\n").map((l) => JSON.parse(l));
     assert.equal(JSON.parse(rvLines[0].result.content[0].text).valid, true);
     assert.equal(JSON.parse(rvLines[1].result.content[0].text).valid, false);
+
+    // 5d. Offline CLI `verify <file>` & `verify -` inside isolated temp directory
+    const receiptPath = path.join(tmpDir, "tf-receipt.json");
+    fs.writeFileSync(receiptPath, JSON.stringify(tfBody), "utf8");
+    const cliVerifyOk = await runSpawn(isolatedBin, ["verify", receiptPath], { cwd: tmpDir });
+    assert.equal(cliVerifyOk.code, 0, `Isolated CLI verify failed: ${cliVerifyOk.stderr}`);
+    assert.equal(JSON.parse(cliVerifyOk.stdout).valid, true);
+
+    const cliVerifyStdinBad = await runSpawn(isolatedBin, ["verify", "-"], {
+      cwd: tmpDir,
+      stdinLines: [JSON.stringify({ ...solBody.receipt, security_score: 100 })],
+    });
+    assert.equal(cliVerifyStdinBad.code, 1);
+    assert.equal(JSON.parse(cliVerifyStdinBad.stdout).valid, false);
     console.log("✔ Isolated out-of-repo temp directory E2E (zero parent repo / zero node_modules) passed cleanly");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

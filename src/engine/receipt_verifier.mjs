@@ -40,6 +40,172 @@ function own(obj, key) {
   return hasOwn(obj, key) ? obj[key] : undefined;
 }
 
+const PRODUCER_KEY_ORDERS = Object.freeze({
+  "dizzy.solidity_scan_receipt.v1": Object.freeze([
+    "schema_version",
+    "timestamp",
+    "source_sha256",
+    "total_lines",
+    "rules_evaluated",
+    "issues_found",
+    "security_score",
+    "posture",
+  ]),
+  "dizzy.deposit_verification_receipt.v1": Object.freeze([
+    "schema_version",
+    "timestamp",
+    "chain_id",
+    "tx_hash",
+    "asset",
+    "token_address",
+    "decimals",
+    "recipient",
+    "confirmations",
+    "verdict",
+    "verified",
+    "total_amount_atomic",
+    "total_amount_formatted",
+    "credit_count",
+    "failed_invariant_count",
+  ]),
+  "dizzy.health_probe_receipt.v1": Object.freeze([
+    "schema_version",
+    "skill",
+    "verified",
+    "verdict",
+    "timestamp",
+  ]),
+  "dizzy.citation_grounding.v1": Object.freeze([
+    "schema_version",
+    "authority",
+    "disclaimer",
+    "claim_id",
+    "timestamp",
+    "citations_evaluated",
+    "exact_matches",
+    "normalized_matches",
+    "line_drifts",
+    "phantom_citations",
+    "missing_files",
+    "accuracy_score",
+    "evidence_gap",
+    "provenance_badge",
+    "grounding_verdict",
+    "details",
+    "citations",
+  ]),
+  "dizzy.treasury_flow_guard_receipt.v1": Object.freeze([
+    "schema_version",
+    "timestamp",
+    "chain_id",
+    "asset",
+    "verdict",
+    "hitl_required",
+    "hitl_state",
+    "breach_count",
+    "conservation",
+    "telemetry",
+  ]),
+  "dizzy.council_review_receipt.v1": Object.freeze([
+    "schema_version",
+    "timestamp",
+    "lines_scanned",
+    "input_sha256",
+    "score",
+    "verdict",
+    "finding_count",
+    "zero_egress_offline",
+  ]),
+  "dizzy.github_action_audit_receipt.v1": Object.freeze([
+    "schema_version",
+    "timestamp",
+    "files_scanned",
+    "counts",
+    "total_findings",
+    "suppressions_count",
+    "fail_on",
+    "verdict",
+    "zero_egress_offline",
+  ]),
+});
+
+const CITATION_ITEM_KEYS = Object.freeze([
+  "citation_index",
+  "file_path",
+  "claimed_quote",
+  "claimed_lines",
+  "status",
+  "verified",
+  "actual_lines",
+  "details",
+]);
+const TREASURY_CONSERVATION_KEYS = Object.freeze([
+  "starting_balance_atomic",
+  "verified_onchain_inflow_atomic",
+  "total_credits_atomic",
+  "total_outflows_atomic",
+  "unbacked_credit_excess_atomic",
+  "unbacked_outflow_excess_atomic",
+  "conserved",
+]);
+const TREASURY_TELEMETRY_KEYS = Object.freeze([
+  "events_evaluated",
+  "outflow_events",
+  "max_observed_drain_bps",
+  "rehearsal_sequences",
+  "peak_unique_destinations_in_window",
+]);
+const TREASURY_BREACH_KEYS = Object.freeze(["id", "severity", "title", "detail", "event_ids"]);
+const COUNCIL_FINDING_KEYS = Object.freeze(["id", "severity", "title", "line", "remediation"]);
+const ACTION_COUNTS_KEYS = Object.freeze(["CRITICAL", "HIGH", "MEDIUM", "LOW"]);
+
+/**
+ * Reorders an object's own keys into the producer's canonical insertion order while
+ * strictly preserving any extra/unknown keys (never drops keys so extra fields cannot hide).
+ */
+function reorderObject(obj, keyOrder, nestedTransforms = null) {
+  if (!isPlainObject(obj)) return obj;
+  // Use null-prototype object so an own `"__proto__"` key is preserved verbatim instead of
+  // invoking Object.prototype.__proto__ setter and silently stripping tampered fields.
+  const out = Object.create(null);
+  const seen = new Set();
+  for (const key of keyOrder) {
+    if (hasOwn(obj, key)) {
+      const transform = nestedTransforms && hasOwn(nestedTransforms, key) ? nestedTransforms[key] : null;
+      out[key] = transform ? transform(obj[key]) : obj[key];
+      seen.add(key);
+    }
+  }
+  for (const key of Object.keys(obj)) {
+    if (!seen.has(key)) {
+      out[key] = obj[key];
+    }
+  }
+  return out;
+}
+
+function buildProducerCanonicalBody(schema, body) {
+  const order = PRODUCER_KEY_ORDERS[schema];
+  if (!order) return body;
+  if (schema === "dizzy.citation_grounding.v1") {
+    return reorderObject(body, order, {
+      citations: (arr) => (Array.isArray(arr) ? arr.map((item) => reorderObject(item, CITATION_ITEM_KEYS)) : arr),
+    });
+  }
+  if (schema === "dizzy.treasury_flow_guard_receipt.v1") {
+    return reorderObject(body, order, {
+      conservation: (val) => reorderObject(val, TREASURY_CONSERVATION_KEYS),
+      telemetry: (val) => reorderObject(val, TREASURY_TELEMETRY_KEYS),
+    });
+  }
+  if (schema === "dizzy.github_action_audit_receipt.v1") {
+    return reorderObject(body, order, {
+      counts: (val) => reorderObject(val, ACTION_COUNTS_KEYS),
+    });
+  }
+  return reorderObject(body, order);
+}
+
 /**
  * Iterative, stack-safe DoS guard enforcing node count and depth budgets across ALL 10
  * receipt schemas (including the 7 JSON.stringify-hashed schemas).
@@ -60,11 +226,17 @@ function assertCanonicalBudget(roots, maxNodes = MAX_CANONICAL_NODES, maxDepth =
     }
     if (val === null || typeof val !== "object") continue;
     if (Array.isArray(val)) {
+      if (visited + stack.length + val.length > maxNodes) {
+        throw new Error("Receipt payload exceeds maximum canonicalization node budget.");
+      }
       for (let i = 0; i < val.length; i++) {
         stack.push({ val: val[i], depth: depth + 1 });
       }
     } else {
       const keys = Object.keys(val);
+      if (visited + stack.length + keys.length > maxNodes) {
+        throw new Error("Receipt payload exceeds maximum canonicalization node budget.");
+      }
       for (let i = 0; i < keys.length; i++) {
         stack.push({ val: val[keys[i]], depth: depth + 1 });
       }
@@ -193,10 +365,13 @@ export function verifyDizzyReceipt(input, attachments = {}) {
     };
   }
 
-  const body = { ...receipt };
+  // Copy own keys onto a null-prototype object so an attacker's own `"__proto__"` key is never dropped
+  const body = Object.assign(Object.create(null), receipt);
   delete body[digestField];
 
   let recomputed;
+  let fallbackRecomputed = null;
+  let canonicalizationMode = "exact";
   try {
     assertCanonicalBudget([body, outerFindings, outerBreaches, outerSuppressed]);
 
@@ -205,6 +380,7 @@ export function verifyDizzyReceipt(input, attachments = {}) {
       schema === "dizzy.x402_payment_guard_receipt.v1" ||
       schema === "dizzy.cost_kill_switch_receipt.v1"
     ) {
+      canonicalizationMode = "stable_json";
       recomputed = sha256Text(stableJson(body));
     } else if (
       schema === "dizzy.solidity_scan_receipt.v1" ||
@@ -213,7 +389,21 @@ export function verifyDizzyReceipt(input, attachments = {}) {
       schema === "dizzy.health_probe_receipt.v1"
     ) {
       recomputed = sha256Text(JSON.stringify(body));
+      if (!timingSafeHexEqual(claimed, recomputed)) {
+        fallbackRecomputed = sha256Text(JSON.stringify(buildProducerCanonicalBody(schema, body)));
+      }
     } else if (schema === "dizzy.treasury_flow_guard_receipt.v1") {
+      if (hasOwn(body, "breaches")) {
+        return {
+          success: true,
+          valid: false,
+          schema_version: schema,
+          digest_field: digestField,
+          claimed_sha256: claimed,
+          recomputed_sha256: null,
+          reason: "TAMPER DETECTED: receipt body must not contain shadowed 'breaches' property.",
+        };
+      }
       if (!Array.isArray(outerBreaches)) {
         return {
           success: true,
@@ -226,8 +416,26 @@ export function verifyDizzyReceipt(input, attachments = {}) {
             "Schema 'dizzy.treasury_flow_guard_receipt.v1' binds the outer 'breaches' array; pass the full response envelope or supply 'breaches'.",
         };
       }
-      recomputed = sha256Text(JSON.stringify({ ...body, breaches: outerBreaches }));
+      recomputed = sha256Text(JSON.stringify(Object.assign(Object.create(null), body, { breaches: outerBreaches })));
+      if (!timingSafeHexEqual(claimed, recomputed)) {
+        const canonicalBody = buildProducerCanonicalBody(schema, body);
+        const canonicalBreaches = outerBreaches.map((b) => reorderObject(b, TREASURY_BREACH_KEYS));
+        fallbackRecomputed = sha256Text(
+          JSON.stringify(Object.assign(Object.create(null), canonicalBody, { breaches: canonicalBreaches }))
+        );
+      }
     } else if (schema === "dizzy.council_review_receipt.v1") {
+      if (hasOwn(body, "findings")) {
+        return {
+          success: true,
+          valid: false,
+          schema_version: schema,
+          digest_field: digestField,
+          claimed_sha256: claimed,
+          recomputed_sha256: null,
+          reason: "TAMPER DETECTED: receipt body must not contain shadowed 'findings' property.",
+        };
+      }
       if (!Array.isArray(outerFindings)) {
         return {
           success: true,
@@ -240,8 +448,26 @@ export function verifyDizzyReceipt(input, attachments = {}) {
             "Schema 'dizzy.council_review_receipt.v1' binds the outer 'findings' array; pass the full response envelope or supply 'findings'.",
         };
       }
-      recomputed = sha256Text(JSON.stringify({ ...body, findings: outerFindings }));
+      recomputed = sha256Text(JSON.stringify(Object.assign(Object.create(null), body, { findings: outerFindings })));
+      if (!timingSafeHexEqual(claimed, recomputed)) {
+        const canonicalBody = buildProducerCanonicalBody(schema, body);
+        const canonicalFindings = outerFindings.map((f) => reorderObject(f, COUNCIL_FINDING_KEYS));
+        fallbackRecomputed = sha256Text(
+          JSON.stringify(Object.assign(Object.create(null), canonicalBody, { findings: canonicalFindings }))
+        );
+      }
     } else if (schema === "dizzy.github_action_audit_receipt.v1") {
+      if (hasOwn(body, "findings") || hasOwn(body, "suppressed_findings")) {
+        return {
+          success: true,
+          valid: false,
+          schema_version: schema,
+          digest_field: digestField,
+          claimed_sha256: claimed,
+          recomputed_sha256: null,
+          reason: "TAMPER DETECTED: receipt body must not contain shadowed 'findings' or 'suppressed_findings' property.",
+        };
+      }
       if (!Array.isArray(outerFindings)) {
         return {
           success: true,
@@ -315,8 +541,24 @@ export function verifyDizzyReceipt(input, attachments = {}) {
           suppression_reason: own(f, "suppression_reason"),
         }));
         recomputed = sha256Text(
-          JSON.stringify({ ...body, findings: normalizedFindings, suppressed_findings: normalizedSuppressed })
+          JSON.stringify(
+            Object.assign(Object.create(null), body, {
+              findings: normalizedFindings,
+              suppressed_findings: normalizedSuppressed,
+            })
+          )
         );
+        if (!timingSafeHexEqual(claimed, recomputed)) {
+          const canonicalBody = buildProducerCanonicalBody(schema, body);
+          fallbackRecomputed = sha256Text(
+            JSON.stringify(
+              Object.assign(Object.create(null), canonicalBody, {
+                findings: normalizedFindings,
+                suppressed_findings: normalizedSuppressed,
+              })
+            )
+          );
+        }
       } else {
         const legacyFindings = outerFindings.map((f) => ({
           file: own(f, "file"),
@@ -324,7 +566,13 @@ export function verifyDizzyReceipt(input, attachments = {}) {
           rule_id: own(f, "rule_id"),
           severity: own(f, "severity"),
         }));
-        recomputed = sha256Text(JSON.stringify({ ...body, findings: legacyFindings }));
+        recomputed = sha256Text(JSON.stringify(Object.assign(Object.create(null), body, { findings: legacyFindings })));
+        if (!timingSafeHexEqual(claimed, recomputed)) {
+          const canonicalBody = buildProducerCanonicalBody(schema, body);
+          fallbackRecomputed = sha256Text(
+            JSON.stringify(Object.assign(Object.create(null), canonicalBody, { findings: legacyFindings }))
+          );
+        }
       }
     }
   } catch (err) {
@@ -339,16 +587,25 @@ export function verifyDizzyReceipt(input, attachments = {}) {
     };
   }
 
-  const valid = timingSafeHexEqual(claimed, recomputed);
+  let valid = timingSafeHexEqual(claimed, recomputed);
+  if (!valid && fallbackRecomputed && timingSafeHexEqual(claimed, fallbackRecomputed)) {
+    valid = true;
+    recomputed = fallbackRecomputed;
+    canonicalizationMode = "producer_key_order_fallback";
+  }
+
   return {
     success: true,
     valid,
     schema_version: schema,
     digest_field: digestField,
+    canonicalization_mode: canonicalizationMode,
     claimed_sha256: claimed.toLowerCase(),
     recomputed_sha256: recomputed,
     reason: valid
-      ? "Cryptographic SHA-256 digest matches canonical receipt payload."
+      ? canonicalizationMode === "producer_key_order_fallback"
+        ? "Cryptographic SHA-256 digest matches canonical producer field order (input keys were reordered by an intermediate JSON store)."
+        : "Cryptographic SHA-256 digest matches canonical receipt payload."
       : "TAMPER DETECTED: recomputed SHA-256 digest does not match claimed receipt digest.",
   };
 }

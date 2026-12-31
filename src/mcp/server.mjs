@@ -23,6 +23,7 @@
  */
 
 import crypto from "node:crypto";
+import fs from "node:fs";
 import net from "node:net";
 import { PiiSafeInferenceProxy, unmaskSurrogateTokens } from "../engine/pii_safe_inference_proxy.mjs";
 import { encryptSessionMap, decryptSessionMap, isPlaceholderSecret } from "../engine/session_crypto.mjs";
@@ -313,9 +314,10 @@ export function formatCliHelp(binName = "ai-shield-mcp") {
     `${binName} v${MCP_SERVER_VERSION} — Zero-MCP-SDK Security & Privacy MCP Server (stdio JSON-RPC 2.0)`,
     "",
     "Usage:",
-    `  npx -y @simultech369/ai-shield-mcp          Start stdio MCP server (100% offline local mode, $0)`,
-    `  ${binName} --help | -h                      Show this help message and exit`,
-    `  ${binName} --version | -v                   Print server version and exit`,
+    `  npx -y @simultech369/ai-shield-mcp                 Start stdio MCP server (100% offline local mode, $0)`,
+    `  npx -y @simultech369/ai-shield-mcp verify <file>   Verify a dizzy.*.v1 receipt JSON file offline (or '-' for stdin)`,
+    `  ${binName} --help | -h                             Show this help message and exit`,
+    `  ${binName} --version | -v                          Print server version and exit`,
     "",
     "Tools (8 offline $0 deterministic engines + 1 hosted SSRF-hardened extractor):",
     ...MCP_TOOLS.map((t) => `  - ${t.name.padEnd(28)} ${t.title}`),
@@ -343,21 +345,95 @@ export function formatCliHelp(binName = "ai-shield-mcp") {
   ].join("\n");
 }
 
+const EAGAIN_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function readBoundedFdUtf8(fd, maxBytes) {
+  const chunks = [];
+  let total = 0;
+  const buf = Buffer.alloc(16_384);
+  while (true) {
+    let bytesRead;
+    try {
+      bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+    } catch (err) {
+      if (err?.code === "EINTR") continue;
+      if (err?.code === "EAGAIN") {
+        Atomics.wait(EAGAIN_WAIT_BUF, 0, 0, 10);
+        continue;
+      }
+      if (err?.code === "EOF") break;
+      throw err;
+    }
+    if (bytesRead === 0) break;
+    total += bytesRead;
+    if (total > maxBytes) {
+      throw new Error(`Input exceeds maximum ${maxBytes} byte cap.`);
+    }
+    chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
 /**
- * Handles one-shot CLI flags (--help/-h, --version/-v). Returns an exit code (0 or 1)
- * if a CLI flag handled execution and stdio transport should NOT start; returns null otherwise.
+ * Handles one-shot CLI flags (--help/-h, --version/-v) and offline subcommands (`verify <file.json | ->`).
+ * Returns an exit code (0 or 1) if handled and stdio MCP transport should NOT start; returns null otherwise.
  */
-export function handleCliFlags(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr } = {}) {
+export function handleCliFlags(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, stdinText = undefined } = {}) {
   if (!Array.isArray(argv) || argv.length === 0) return null;
   const cleaned = argv.map((a) => String(a || "").trim()).filter(Boolean);
   if (cleaned.length === 0) return null;
-  if (cleaned.some((a) => a === "--help" || a === "-h" || a === "help")) {
+  if (cleaned[0] === "help" || cleaned.some((a) => a === "--help" || a === "-h")) {
     stdout.write(formatCliHelp());
     return 0;
   }
-  if (cleaned.some((a) => a === "--version" || a === "-v" || a === "version")) {
+  if (cleaned[0] === "version" || cleaned.some((a) => a === "--version" || a === "-v")) {
     stdout.write(`${MCP_SERVER_NAME} ${MCP_SERVER_VERSION}\n`);
     return 0;
+  }
+  if (cleaned[0] === "verify") {
+    if (cleaned.length !== 2) {
+      stderr.write(
+        JSON.stringify({ success: false, valid: false, error: "Usage: ai-shield-mcp verify <receipt.json | ->" }) + "\n"
+      );
+      return 1;
+    }
+    const target = cleaned[1];
+    let rawText;
+    try {
+      if (target === "-") {
+        rawText = typeof stdinText === "string" ? stdinText : readBoundedFdUtf8(0, MAX_FRAME_BYTES);
+        if (Buffer.byteLength(rawText, "utf8") > MAX_FRAME_BYTES) {
+          throw new Error(`Input exceeds maximum ${MAX_FRAME_BYTES} byte cap.`);
+        }
+      } else {
+        const fd = fs.openSync(target, "r");
+        try {
+          const st = fs.fstatSync(fd);
+          if (!st.isFile()) {
+            throw new Error(`Target '${target}' is not a regular file.`);
+          }
+          if (st.size > MAX_FRAME_BYTES) {
+            throw new Error(`File '${target}' exceeds maximum ${MAX_FRAME_BYTES} byte cap.`);
+          }
+          rawText = readBoundedFdUtf8(fd, MAX_FRAME_BYTES);
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+    } catch (err) {
+      stderr.write(JSON.stringify({ success: false, valid: false, error: `Failed to read receipt: ${err?.message || err}` }) + "\n");
+      return 1;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (err) {
+      stderr.write(JSON.stringify({ success: false, valid: false, error: `Invalid JSON: ${err?.message || err}` }) + "\n");
+      return 1;
+    }
+    const result = verifyDizzyReceipt(parsed);
+    stdout.write(JSON.stringify(result, null, 2) + "\n");
+    return result.valid ? 0 : 1;
   }
   const unknown = cleaned.find((a) => a !== "--stdio");
   if (unknown) {

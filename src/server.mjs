@@ -16,6 +16,7 @@ import { verifyDepositReceipt } from "./engine/deposit_verifier.mjs";
 import { fetchDepositReceiptByTxHash, DepositRpcError } from "./engine/deposit_rpc_fetcher.mjs";
 import { evaluateTreasuryFlowGuard } from "./engine/treasury_flow_guard.mjs";
 import { verifyDizzyReceipt } from "./engine/receipt_verifier.mjs";
+import { renderVerifyClientScript, renderVerifyHtml, VERIFY_CSP_HEADER } from "./ui/verify_page.mjs";
 import {
   ANTSEED_SKILL_MODELS,
   DETERMINISTIC_SKILL_IDS,
@@ -80,6 +81,56 @@ export function createApp(options = {}) {
     }
   });
 
+  // 2e. Interactive Zero-Dependency Receipt Verifier UI (free, CSP-hardened, no inline scripts)
+  const setVerifySecurityHeaders = (res) => {
+    res.setHeader("Content-Security-Policy", VERIFY_CSP_HEADER);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Cache-Control", "no-store");
+  };
+
+  app.get("/verify", (req, res) => {
+    setVerifySecurityHeaders(res);
+    res.type("text/html; charset=utf-8").send(renderVerifyHtml({ version: VERSION }));
+  });
+
+  app.get("/verify.js", (req, res) => {
+    setVerifySecurityHeaders(res);
+    res.type("application/javascript; charset=utf-8").send(renderVerifyClientScript());
+  });
+
+  app.get("/verify/sample", (req, res) => {
+    setVerifySecurityHeaders(res);
+    const kind = typeof req.query?.kind === "string" ? req.query.kind.toLowerCase() : "solidity";
+    if (kind === "treasury") {
+      return res.json(
+        evaluateTreasuryFlowGuard({
+          chain_id: "8453",
+          asset: "USDC",
+          starting_balance_atomic: "100000000",
+          verified_onchain_inflow_atomic: "0",
+          events: [
+            {
+              id: "sample_rehearsal_1",
+              timestamp: "2026-12-23T10:00:00Z",
+              type: "withdrawal",
+              from: "0x1111111111111111111111111111111111111111",
+              to: "0x2222222222222222222222222222222222222222",
+              amount_atomic: "99000000",
+              account_balance_before_atomic: "100000000",
+            },
+          ],
+        })
+      );
+    }
+    return res.json(
+      scanSolidityCode(
+        "pragma solidity ^0.8.20;\ncontract SampleVault {\n  function withdraw() external {\n    require(tx.origin == msg.sender);\n  }\n}\n"
+      )
+    );
+  });
+
   app.use(express.json({ limit: "1mb" }));
 
   // 1. Health Probe
@@ -125,6 +176,7 @@ export function createApp(options = {}) {
         "POST /v1/verify-deposit": "Deterministic fail-closed EVM ERC-20 deposit receipt verifier (USDC/cbBTC canonical contracts, decimals, reorg, ERC-721 spoof & replay guards)",
         "POST /v1/verify-treasury-flow": "Layer 2 stateful treasury rehearsal & 99%-drain velocity circuit breaker (onchain-delta conservation, drain-ratio HITL gate, multi-day rehearsal & fan-out detection)",
         "POST /v1/verify-receipt": "Free public cryptographic SHA-256 verifier for all 10 dizzy.*.v1 receipt schemas",
+        "GET /verify": "Interactive zero-dependency browser UI for verifying & tamper-testing dizzy.*.v1 receipts",
       },
     });
   });

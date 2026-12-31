@@ -1,0 +1,45 @@
+# Reusable Starter Workflow: AI Shield Security & Solidity Audit + GitHub Code Scanning
+# Copy this file to `.github/workflows/ai-shield.yml` in any repository.
+# Zero npm install required — runs natively on GitHub-hosted Node 24 runners.
+
+name: AI Shield Security & Solidity Audit
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+  pull-requests: write
+
+jobs:
+  ai-shield-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Run AI Shield deterministic audit (Solidity + CWE + Secrets)
+        id: shield
+        uses: Simultech369/ai-shield-gateway@v1.5.0
+        with:
+          scan-path: "."
+          changed-only: true
+          scan-solidity: true
+          scan-cwe: true
+          scan-secrets: true
+          fail-on: critical
+          sarif-file: ai-shield-results.sarif
+          post-pr-comment: true
+
+      - name: Upload SARIF 2.1.0 to GitHub Code Scanning (Security tab)
+        if: (success() || failure()) && hashFiles('ai-shield-results.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ai-shield-results.sarif
+          category: ai-shield-security-audit

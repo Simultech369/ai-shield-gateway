@@ -21,12 +21,38 @@ import {
 const PAYEE = "0x487f865212902e176ba60ec0573b87859e59b271";
 const BASE_USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 
+function sortKeysDeep(val) {
+  if (Array.isArray(val)) return val.map(sortKeysDeep);
+  if (val && typeof val === "object") {
+    const out = {};
+    for (const k of Object.keys(val).sort()) {
+      out[k] = sortKeysDeep(val[k]);
+    }
+    return out;
+  }
+  return val;
+}
+
 function assertValidAndTamperFails(label, expectedSchema, envelopeOrReceipt, mutateFn) {
   const ok = verifyDizzyReceipt(envelopeOrReceipt);
   assert.equal(ok.success, true, `${label}: success must be true`);
   assert.equal(ok.valid, true, `${label}: expected valid=true, got reason=${ok.reason}`);
   assert.equal(ok.schema_version, expectedSchema, `${label}: schema mismatch`);
   assert.equal(ok.claimed_sha256, ok.recomputed_sha256, `${label}: digest mismatch`);
+
+  // Simulate PostgreSQL jsonb / jq -S / Python sort_keys=True key reordering across ALL 10 schemas
+  const sortedCopy = sortKeysDeep(structuredClone(envelopeOrReceipt));
+  const sortedOk = verifyDizzyReceipt(sortedCopy);
+  assert.equal(sortedOk.valid, true, `${label}: key-sorted copy (jsonb/jq -S) must still verify valid=true, got ${sortedOk.reason}`);
+  assert.equal(sortedOk.claimed_sha256, ok.claimed_sha256);
+
+  // Injecting an extra unknown key into a sorted receipt MUST STILL fail closed (reorderObject never drops keys)
+  const injected = sortKeysDeep(structuredClone(envelopeOrReceipt));
+  if (injected.receipt && typeof injected.receipt === "object") injected.receipt.injected_extra = "evil";
+  else if (injected.result && typeof injected.result === "object") injected.result.injected_extra = "evil";
+  else if (injected.skill_receipt && typeof injected.skill_receipt === "object") injected.skill_receipt.injected_extra = "evil";
+  else injected.injected_extra = "evil";
+  assert.equal(verifyDizzyReceipt(injected).valid, false, `${label}: extra injected field must NEVER verify valid`);
 
   const cloned = structuredClone(envelopeOrReceipt);
   mutateFn(cloned);
@@ -329,6 +355,40 @@ async function runTests() {
   const gVer = new CitationGroundingVerifier({ allowFilesystem: false });
   const citOut = gVer.verifyCitations("c1", [{ file_path: "a.txt", quote: "ok", lines: [1, 1] }], { "a.txt": "ok" });
   assert.equal(verifyDizzyReceipt({ receipt: { success: true, result: citOut } }).valid, true);
+
+  // P0 regression: JSON `"__proto__"` key smuggling MUST fail verification even via producer_key_order_fallback
+  const solBase = scanSolidityCode("pragma solidity ^0.8.20;\ncontract A { function f() external { require(tx.origin == msg.sender); } }");
+  const protoSmuggledJson = JSON.stringify(solBase.receipt).replace("{", '{"__proto__":{"forged":true},');
+  const protoSmuggled = JSON.parse(protoSmuggledJson);
+  assert.equal(
+    verifyDizzyReceipt(protoSmuggled).valid,
+    false,
+    "Injected JSON '__proto__' key MUST NOT be silently dropped during key-order fallback"
+  );
+
+  // P1-2 regression: shadowed bound-array keys inside receipt body MUST fail closed
+  const cShadow = structuredClone(cRes);
+  cShadow.receipt.findings = [{ id: "FAKE" }];
+  assert.equal(verifyDizzyReceipt(cShadow).valid, false, "Shadowed receipt.findings must fail closed");
+  const tBase = evaluateTreasuryFlowGuard({
+    chain_id: "8453",
+    asset: "USDC",
+    starting_balance_atomic: "100000000",
+    verified_onchain_inflow_atomic: "0",
+    events: [
+      {
+        id: "w1",
+        timestamp: "2026-12-25T10:00:00Z",
+        type: "withdrawal",
+        from: "0x1111111111111111111111111111111111111111",
+        to: "0x2222222222222222222222222222222222222222",
+        amount_atomic: "99000000",
+        account_balance_before_atomic: "100000000",
+      },
+    ],
+  });
+  tBase.receipt.breaches = [{ id: "SHADOW" }];
+  assert.equal(verifyDizzyReceipt(tBase).valid, false, "Shadowed receipt.breaches must fail closed");
 
   console.log(`✔ All ${SUPPORTED_RECEIPT_SCHEMAS.length} dizzy.*.v1 receipt schemas verified + tamper & DoS guards passed!`);
 }

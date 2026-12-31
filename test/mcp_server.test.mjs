@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import { PassThrough } from "node:stream";
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -591,6 +593,52 @@ async function runTests() {
         child.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`${flag} exited ${code}`))));
       });
       assert.ok(cliOut.includes("ai-shield"), `${flag} output must describe ai-shield`);
+    }
+
+    // Offline CLI subcommand: `verify <receipt.json>` & `verify -` (stdin)
+    const cliTmp = fs.mkdtempSync(path.join(os.tmpdir(), "ai-shield-cli-verify-"));
+    try {
+      const sampleEnvelope = runCouncilCodeReview("import pickle\npickle.loads(data)\n");
+      const validFile = path.join(cliTmp, "valid-receipt.json");
+      const tamperedFile = path.join(cliTmp, "tampered-receipt.json");
+      fs.writeFileSync(validFile, JSON.stringify(sampleEnvelope), "utf8");
+      const tamperedEnv = structuredClone(sampleEnvelope);
+      tamperedEnv.findings[0].severity = "LOW";
+      fs.writeFileSync(tamperedFile, JSON.stringify(tamperedEnv), "utf8");
+
+      const runCliSub = (args, stdinStr = null) =>
+        new Promise((resolve, reject) => {
+          const child = spawn(process.execPath, [BIN_PATH, ...args], { stdio: ["pipe", "pipe", "pipe"] });
+          let out = "";
+          let err = "";
+          child.stdout.on("data", (d) => (out += d.toString("utf8")));
+          child.stderr.on("data", (d) => (err += d.toString("utf8")));
+          child.on("error", reject);
+          child.on("close", (code) => resolve({ code, out, err }));
+          if (stdinStr !== null) child.stdin.write(stdinStr);
+          child.stdin.end();
+        });
+
+      const okFileRun = await runCliSub(["verify", validFile]);
+      assert.equal(okFileRun.code, 0, `verify valid file must exit 0: ${okFileRun.err}`);
+      assert.equal(JSON.parse(okFileRun.out).valid, true);
+
+      const badFileRun = await runCliSub(["verify", tamperedFile]);
+      assert.equal(badFileRun.code, 1, "verify tampered file must exit 1");
+      assert.equal(JSON.parse(badFileRun.out).valid, false);
+
+      const okStdinRun = await runCliSub(["verify", "-"], JSON.stringify(sampleEnvelope));
+      assert.equal(okStdinRun.code, 0, `verify stdin must exit 0: ${okStdinRun.err}`);
+      assert.equal(JSON.parse(okStdinRun.out).valid, true);
+
+      const missingRun = await runCliSub(["verify", path.join(cliTmp, "nope.json")]);
+      assert.equal(missingRun.code, 1);
+
+      // P2-8 regression: `verify help` must try to open file "help" (exit 1), NOT print help & exit 0
+      const verifyHelpRun = await runCliSub(["verify", "help"]);
+      assert.equal(verifyHelpRun.code, 1);
+    } finally {
+      fs.rmSync(cliTmp, { recursive: true, force: true });
     }
 
     // Backpressure drain test (tiny highWaterMark=32 stream paused until 15ms after write starts)
