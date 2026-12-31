@@ -67,5 +67,5 @@ outputs:
     description: "Tamper-evident SHA-256 receipt hash for this audit run"
 
 runs:
-  using: "node20"
+  using: "node24"
   main: "scripts/github-action.mjs"

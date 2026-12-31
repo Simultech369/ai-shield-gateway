@@ -135,9 +135,9 @@ flowchart TB
   - **Hosted-only capabilities (opt-in via `AI_SHIELD_REMOTE_URL`):** `shield_extract_url` (pinned-DNS SSRF-hardened Web-to-Markdown extractor) and `tx_hash`-only live Base/Ethereum RPC resolution in `shield_verify_deposit`
 
 ### Rail 5: Reusable Zero-Dependency GitHub Action (`action.yml`)
-- Drop into any repo's `.github/workflows/ai-shield.yml` to run deterministic Solidity deposit-bug scanning, CouncilEngine CWE auditing, and secret-leak detection on every PR with signed SHA-256 receipts, **GitHub Code Scanning SARIF 2.1.0 export**, and **auditable inline suppressions** (`// ai-shield-ignore RULE_ID: reason` — never wildcards, never secrets; zero `npm install`, runs natively on `node20`):
+- Drop into any repo's `.github/workflows/ai-shield.yml` to run deterministic Solidity deposit-bug scanning, CouncilEngine CWE auditing, and secret-leak detection on every PR with signed SHA-256 receipts, **GitHub Code Scanning SARIF 2.1.0 export**, and **auditable inline suppressions** (`// ai-shield-ignore RULE_ID: reason` — never wildcards, never secrets; zero `npm install`, runs natively on `node24`):
 ```yaml
-- uses: Simultech369/ai-shield-gateway@v1.4.0
+- uses: Simultech369/ai-shield-gateway@v1.5.0
   with:
     fail-on: critical        # critical | high | medium | none
     scan-solidity: true
